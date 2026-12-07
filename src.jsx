@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+
+const GlucoseTrend = lazy(() => import("./GlucoseTrend.jsx"));
 
 const slots = ["Morning (fasting)", "After breakfast", "After lunch", "After dinner"];
 const reports = [
@@ -169,7 +171,11 @@ function Dashboard({ user, today, onUser }) {
   useEffect(() => {
     const controller = new AbortController();
     api("/reports?date=" + encodeURIComponent(date), { signal: controller.signal })
-      .then(({ reports }) => { setData({ date, version, reports }); setFetchError(null); })
+      .then(({ reports, trend }) => {
+        if (controller.signal.aborted) return;
+        setData({ date, version, reports, trend });
+        setFetchError(null);
+      })
       .catch((err) => {
         if (err.name === "AbortError") return;
         if (err.status === 401) onUser(null);
@@ -266,6 +272,9 @@ function Dashboard({ user, today, onUser }) {
           : !reportData ? <p role="status">Loading readings…</p> : <>
             <div className="reports">{reports.map(([key, label]) =>
               <ReportCard key={key} title={label} report={reportData[key]}/>)}</div>
+            <Suspense fallback={<p role="status">Loading chart…</p>}>
+              <GlucoseTrend range={reportData.monthToDate} readings={data.trend} slots={slots}/>
+            </Suspense>
             <div className="card details">
               <h3>Daily readings</h3>
               {rows.length ? <table>

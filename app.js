@@ -230,7 +230,9 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
        WHERE user_id=$1 AND reading_date BETWEEN $2::date AND $3::date ORDER BY reading_date,slot`,
       [req.user.id, ranges.previousMonth.start, ranges.daily.end],
     );
-    res.json({ reports: reportsFor(ranges, rows) });
+    const trend = rows.filter(({ date }) => date >= ranges.monthToDate.start)
+      .map(({ date, slot, value }) => ({ date, slot, value }));
+    res.json({ reports: reportsFor(ranges, rows), trend });
   });
   app.use("/api", (_req, _res, next) => next(new AppError(404, "NOT_FOUND", "Endpoint not found.")));
   if (staticDir) app.use(express.static(resolve(staticDir), { index: "index.html" }));
