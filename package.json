@@ -1,0 +1,13 @@
+{
+  "name": "sweety-glucose-api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env main.js",
+    "db:migrate": "node --env-file-if-exists=.env setup.js migrate",
+    "db:seed": "node --env-file-if-exists=.env setup.js seed"
+  },
+  "dependencies": { "bcryptjs": "3.0.3", "express": "5.1.0", "pg": "8.16.3" }
+}

@@ -1,0 +1,178 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import bcrypt from "bcryptjs";
+import express from "express";
+import { AppError, SLOTS, credentials, localToday, readingInput, reportRanges, reportsFor } from "./domain.js";
+
+const COOKIE = "sweety_session";
+const TTL_MS = 12 * 60 * 60 * 1000;
+const HASH_ROUNDS = 12;
+const READING_COLUMNS = "id, reading_date::text AS date, slot, value_mg_dl AS value";
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const badLogin = () => new AppError(401, "BAD_LOGIN", "Email or password is incorrect.");
+const notFound = () => new AppError(404, "READING_NOT_FOUND", "Reading not found.");
+const isUuid = (value) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+
+function sessionToken(req) {
+  const token = req.headers.cookie?.split(";").map((s) => s.trim())
+    .find((s) => s.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
+  return /^[0-9a-f]{64}$/.test(token ?? "") ? token : null;
+}
+
+function retryLimiter(maxAttempts, now) {
+  const buckets = new Map();
+  return (req, res, next) => {
+    const time = now().getTime();
+    for (const [key, value] of buckets) if (value.exp <= time) buckets.delete(key);
+    const key = req.ip;
+    if (!buckets.has(key) && buckets.size >= 1024) {
+      return next(new AppError(503, "TRY_LATER", "Please try again shortly."));
+    }
+    const window = buckets.get(key) ?? { count: 0, exp: time + 15 * 60_000 };
+    buckets.set(key, window);
+    if (window.count >= maxAttempts) {
+      res.set("Retry-After", String(Math.ceil((window.exp - time) / 1000)));
+      return next(new AppError(429, "SLOW_DOWN", "Too many attempts. Try again in a few minutes."));
+    }
+    window.count += 1;
+    return next();
+  };
+}
+
+export async function createApp({ db, timeZone = "Asia/Kolkata", secureCookie = false, now = () => new Date(), staticDir }) {
+  const app = express();
+  // Fail startup for unsupported time zones, not during the first write.
+  localToday(timeZone, now());
+  const dummyHash = await bcrypt.hash(randomBytes(32).toString("hex"), HASH_ROUNDS);
+  const today = () => localToday(timeZone, now());
+  const cookieOpts = { httpOnly: true, secure: secureCookie, sameSite: "strict", path: "/" };
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.set({
+      "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    });
+    next();
+  });
+  app.use("/api", (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    // No CORS is configured. Other origins cannot set this header in a simple request.
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
+          (req.get("X-Sweety-Request") !== "1" || !req.is("application/json"))) {
+      return next(new AppError(415, "REQUEST_FORMAT", "Send JSON from the Sweety app."));
+    }
+    return next();
+  });
+  app.use("/api", express.json({ limit: "8kb" }));
+
+  async function startSession(req, res, userId) {
+    const token = randomBytes(32).toString("hex");
+    const time = now();
+    const previous = sessionToken(req);
+    if (previous) await db.query("DELETE FROM app_session WHERE token_hash=$1", [sha256(previous)]);
+    await db.query("DELETE FROM app_session WHERE expires_at <= $1", [time]);
+    await db.query("INSERT INTO app_session(token_hash, user_id, expires_at) VALUES($1,$2,$3)", [
+      sha256(token), userId, new Date(time.getTime() + TTL_MS),
+    ]);
+    res.cookie(COOKIE, token, { ...cookieOpts, maxAge: TTL_MS });
+  }
+
+  async function requireUser(req, _res, next) {
+    const token = sessionToken(req);
+    if (!token) throw new AppError(401, "SIGN_IN", "Sign in to continue.");
+    const { rows: [user] } = await db.query(
+      "SELECT u.id, u.name, u.email FROM app_session s JOIN app_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2",
+      [sha256(token), now()],
+    );
+    if (!user) throw new AppError(401, "SIGN_IN", "Sign in to continue.");
+    req.user = user;
+    return next();
+  }
+
+  const limitAuth = retryLimiter(12, now);
+  app.get("/api/today", (_req, res) => res.json({ date: today() }));
+  app.post("/api/auth/signup", limitAuth, async (req, res) => {
+    const { email, name, password } = credentials(req.body, true);
+    const hash = await bcrypt.hash(password, HASH_ROUNDS);
+    const id = randomUUID();
+    const result = await db.query(
+      "INSERT INTO app_user(id,name,email,password_hash) VALUES($1,$2,$3,$4) ON CONFLICT (email) DO NOTHING",
+      [id, name, email, hash],
+    );
+    if (!result.rowCount) throw new AppError(409, "EMAIL_IN_USE", "There is already an account for this email.", "email");
+    await startSession(req, res, id);
+    res.status(201).json({ user: { id, name, email } });
+  });
+  app.post("/api/auth/login", limitAuth, async (req, res) => {
+    const { email, password } = credentials(req.body);
+    const { rows: [match] } = await db.query(
+      "SELECT id,name,email,password_hash FROM app_user WHERE email=$1", [email],
+    );
+    const good = await bcrypt.compare(password, match?.password_hash ?? dummyHash);
+    if (!match || !good) throw badLogin();
+    await startSession(req, res, match.id);
+    res.json({ user: { id: match.id, name: match.name, email: match.email } });
+  });
+  app.post("/api/auth/logout", async (req, res) => {
+    const token = sessionToken(req);
+    if (token) await db.query("DELETE FROM app_session WHERE token_hash=$1", [sha256(token)]);
+    res.clearCookie(COOKIE, cookieOpts).status(204).end();
+  });
+  app.get("/api/auth/me", requireUser, (req, res) => res.json({ user: req.user }));
+
+  async function writeReading(req, res, method) {
+    const { date, slot, value } = readingInput(req.body, today());
+    const id = method === "insert" ? randomUUID() : req.params.id;
+    if (!isUuid(id)) throw notFound();
+    const sql = method === "insert"
+      ? `INSERT INTO reading(id,user_id,reading_date,slot,value_mg_dl) VALUES($1,$2,$3,$4,$5) RETURNING ${READING_COLUMNS}`
+      : `UPDATE reading SET reading_date=$3,slot=$4,value_mg_dl=$5 WHERE id=$1 AND user_id=$2 RETURNING ${READING_COLUMNS}`;
+    try {
+      const { rows: [reading] } = await db.query(sql, [id, req.user.id, date, slot, value]);
+      if (!reading) throw notFound();
+      res.status(method === "insert" ? 201 : 200).json({ reading });
+    } catch (error) {
+      if (error.code === "23505" && error.constraint === "reading_one_per_slot") {
+        throw new AppError(409, "SLOT_TAKEN", `You already have a ${SLOTS[slot - 1]} reading for this date. A day allows up to four readings.`, "slot");
+      }
+      throw error;
+    }
+  }
+
+  app.post("/api/readings", requireUser, (req, res) => writeReading(req, res, "insert"));
+  app.put("/api/readings/:id", requireUser, (req, res) => writeReading(req, res, "update"));
+  app.delete("/api/readings/:id", requireUser, async (req, res) => {
+    if (!isUuid(req.params.id)) throw notFound();
+    const result = await db.query("DELETE FROM reading WHERE id=$1 AND user_id=$2", [req.params.id, req.user.id]);
+    if (!result.rowCount) throw notFound();
+    res.status(204).end();
+  });
+  // One bounded query supplies all three reports; daily.readings is also the view/list endpoint.
+  app.get("/api/reports", requireUser, async (req, res) => {
+    const ranges = reportRanges(req.query.date ?? today(), today());
+    const { rows } = await db.query(
+      `SELECT ${READING_COLUMNS} FROM reading
+       WHERE user_id=$1 AND reading_date BETWEEN $2::date AND $3::date ORDER BY reading_date,slot`,
+      [req.user.id, ranges.previousMonth.start, ranges.daily.end],
+    );
+    res.json({ reports: reportsFor(ranges, rows) });
+  });
+  app.use("/api", (_req, _res, next) => next(new AppError(404, "NOT_FOUND", "Endpoint not found.")));
+  if (staticDir) app.use(express.static(resolve(staticDir), { index: "index.html" }));
+
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    const handled = error instanceof AppError ? error : error.type === "entity.too.large"
+      ? new AppError(413, "PAYLOAD_LIMIT", "Request is too large.") : error.type === "entity.parse.failed"
+        ? new AppError(400, "INVALID_JSON", "Request body is not valid JSON.") : null;
+    if (!handled) {
+      console.error("Unexpected request failure", String(error.code ?? error.name ?? "unknown"));
+      return res.status(500).json({ error: { code: "INTERNAL", message: "Something went wrong. Please try again." } });
+    }
+    return res.status(handled.status).json({
+      error: { code: handled.code, message: handled.message, field: handled.field },
+    });
+  });
+  return app;
+}
