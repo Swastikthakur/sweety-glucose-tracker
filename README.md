@@ -22,6 +22,6 @@ Sessions expire after 12 hours and are revoked on sign-out. If you were signed i
 
 Reading history shows 20 entries per page, newest dates first. The authenticated endpoint is `GET /api/readings?page=1&limit=20`. The maximum limit is 100; add `date=YYYY-MM-DD` to filter by day.
 
-The trend chart shows individual readings from the first day of the selected month through the selected date. The tooltip shows the reading date, time slot, and value in mg/dL.
+The trend chart shows individual readings from the first day of the selected month through the selected date. The tooltip shows the reading date, time slot, and value in mg/dL. Select a chart point or use the Day Replay date picker to highlight a day and review its four time slots. Missing readings are shown as “Not logged.” The cards respect reduced-motion preferences.
 
 Use fictional data only. This is not a medical product.
