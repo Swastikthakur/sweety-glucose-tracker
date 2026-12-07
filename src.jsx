@@ -154,7 +154,7 @@ function ReadingHistory({ version, onSelectDate, onUser, pending }) {
   </section>;
 }
 
-function Dashboard({ user, today, onUser }) {
+export function Dashboard({ user, today, onUser }) {
   const [date, setDate] = useState(today);
   const [form, setForm] = useState(() => blank(today));
   const [editing, setEditing] = useState(null);
@@ -330,4 +330,5 @@ function App() {
   </>;
 }
 
-createRoot(document.getElementById("root")).render(<App/>);
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<App/>);

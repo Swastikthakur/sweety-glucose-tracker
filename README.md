@@ -25,3 +25,13 @@ Reading history shows 20 entries per page, newest dates first. The authenticated
 The trend chart shows individual readings from the first day of the selected month through the selected date. The tooltip shows the reading date, time slot, and value in mg/dL. Select a chart point or use the Day Replay date picker to highlight a day and review its four time slots. Missing readings are shown as “Not logged.” The cards respect reduced-motion preferences.
 
 Use fictional data only. This is not a medical product.
+
+## Run tests
+
+Run `npm test` for calendar and validation unit tests and the React reading form tests. No database is needed for those tests.
+
+Run the API integration tests against a dedicated PostgreSQL test database. The test role needs permission to create a schema in that database. The tests create and drop only their own randomly named schema and use fictional accounts.
+
+```bash
+TEST_DATABASE_URL=postgres://user:password@localhost:5432/sweety_test npm run test:integration
+```

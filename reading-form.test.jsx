@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import React from "react";
+import "@testing-library/jest-dom/vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, test, vi } from "vitest";
+import { Dashboard } from "./src.jsx";
+
+const today = "2024-03-05";
+const user = { name: "Demo User" };
+const valueInput = () => screen.getByLabelText("Glucose (mg/dL)");
+const addButton = () => screen.getByRole("button", { name: "Add reading" });
+const stored = { id: "demo-reading", date: today, slot: 1, value: 105 };
+const dateRange = { start: today, end: today, count: 0 };
+const json = (data, status = 200) => Response.json(data, { status });
+vi.mock("./GlucoseTrend.jsx", () => ({ default: () => null }));
+
+function mount({ readings = [], write = () => json({ reading: stored }, 201) } = {}) {
+  const network = vi.fn(async (url, options) => {
+    if (url.startsWith("/api/reports?")) return json({
+      reports: { daily: { ...dateRange, readings, count: readings.length, average: 105, lowest: 105, highest: 105 }, monthToDate: dateRange, previousMonth: dateRange },
+      trend: [],
+    });
+    if (url.startsWith("/api/readings") && options.method === "GET") {
+      return json({ readings: [], page: 1, limit: 20, totalRecords: 0, totalPages: 0 });
+    }
+    if (url.startsWith("/api/readings") && ["POST", "PUT"].includes(options.method)) {
+      return write(url, options);
+    }
+    throw new Error("Unexpected test request: " + options.method + " " + url);
+  });
+  vi.stubGlobal("fetch", network);
+  render(<Dashboard user={user} today={today} onUser={vi.fn()}/>);
+  return { driver: userEvent.setup(), writes: () => network.mock.calls.filter(([, opts]) => opts.method !== "GET") };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+test("sends the chosen slot and integer glucose value, then resets the form", async () => {
+  const { driver, writes } = mount();
+  await screen.findByRole("heading", { name: "Daily readings" });
+  await driver.selectOptions(screen.getByLabelText("Time slot"), "2");
+  await driver.type(valueInput(), "124");
+  await driver.click(addButton());
+  expect(await screen.findByText("Reading added.")).toBeVisible();
+  expect(writes()).toHaveLength(1);
+  const [[url, options]] = writes();
+  expect(url).toBe("/api/readings");
+  expect(options.method).toBe("POST");
+  expect(JSON.parse(options.body)).toEqual({ date: today, slot: 2, value: 124 });
+  expect(valueInput()).toHaveValue(null);
+});
+
+test("shows a slot conflict without losing the value or selected slot", async () => {
+  const message = "That time slot already has a reading.";
+  const { driver } = mount({ write: () => json({ error: { code: "SLOT_TAKEN", field: "slot", message } }, 409) });
+  await screen.findByRole("heading", { name: "Daily readings" });
+  await driver.selectOptions(screen.getByLabelText("Time slot"), "3");
+  await driver.type(valueInput(), "115");
+  await driver.click(addButton());
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(valueInput()).toHaveValue(115);
+  expect(screen.getByLabelText("Time slot")).toHaveValue("3");
+});
+
+test("sends null for a blank value and displays the server validation error", async () => {
+  const { driver, writes } = mount({
+    write: () => json({ error: { code: "INVALID_INPUT", field: "value", message: "Please enter a glucose value." } }, 400),
+  });
+  await screen.findByRole("heading", { name: "Daily readings" });
+  await driver.click(addButton());
+  expect(await screen.findByRole("alert")).toHaveTextContent("Please enter a glucose value.");
+  expect(JSON.parse(writes()[0][1].body).value).toBeNull();
+  expect(valueInput()).toHaveAttribute("aria-invalid", "true");
+});
+
+test("prefills the selected reading and updates it without changing the slot", async () => {
+  const { driver, writes } = mount({ readings: [stored] });
+  await driver.click(await screen.findByRole("button", { name: "Edit Morning (fasting)" }));
+  expect(valueInput()).toHaveValue(105);
+  await driver.clear(valueInput());
+  await driver.type(valueInput(), "108");
+  await driver.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(await screen.findByText("Reading updated.")).toBeVisible();
+  const [[url, options]] = writes();
+  expect(url).toBe("/api/readings/" + stored.id);
+  expect(options.method).toBe("PUT");
+  expect(JSON.parse(options.body)).toEqual({ date: today, slot: 1, value: 108 });
+});

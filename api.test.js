@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { after, before, test } from "node:test";
+import pg from "pg";
+import { createApp } from "./app.js";
+
+const connectionString = process.env.TEST_DATABASE_URL;
+if (!connectionString) throw new Error("Set TEST_DATABASE_URL to a dedicated PostgreSQL test database.");
+
+const schema = "sweety_test_" + randomBytes(8).toString("hex");
+const clock = new Date("2024-03-05T08:00:00Z");
+const password = "synthetic-test-pass-52";
+let time = clock;
+let admin;
+let db;
+let schemaCreated = false;
+let server;
+let base;
+let owner;
+let other;
+const account = (label) => ({ name: label, email: label.toLowerCase() + "@example.test", password });
+const reading = (slot, value = 100, date = "2024-03-05") => ({ date, slot, value });
+
+async function request(path, { method = "GET", data, cookie } = {}) {
+  const headers = cookie ? { Cookie: cookie } : {};
+  if (method !== "GET") Object.assign(headers, { "Content-Type": "application/json", "X-Sweety-Request": "1" });
+  const res = await fetch(base + "/api" + path, {
+    method, headers, ...(method === "GET" ? {} : { body: JSON.stringify(data ?? {}) }),
+  });
+  const setCookie = res.headers.get("set-cookie");
+  return {
+    status: res.status, setCookie, cookie: setCookie?.split(";")[0],
+    json: res.status === 204 ? null : await res.json(),
+  };
+}
+
+function add(cookie, data) {
+  return request("/readings", { method: "POST", cookie, data });
+}
+
+before(async () => {
+  admin = new pg.Client({ connectionString, connectionTimeoutMillis: 5000 });
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  schemaCreated = true;
+  const testUrl = new URL(connectionString);
+  // Discard caller-supplied connection options so all fixtures stay in this schema.
+  testUrl.searchParams.set("options", "-c search_path=" + schema);
+  db = new pg.Pool({ connectionString: testUrl.toString(), connectionTimeoutMillis: 5000 });
+  await db.query(await readFile(new URL("./schema.sql", import.meta.url), "utf8"));
+  const app = await createApp({ db, jwtSecret: randomBytes(32).toString("hex"), now: () => time });
+  server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = "http://127.0.0.1:" + server.address().port;
+  owner = await request("/auth/signup", { method: "POST", data: account("Owner") });
+  other = await request("/auth/signup", { method: "POST", data: account("Other") });
+  assert.equal(owner.status, 201);
+  assert.equal(other.status, 201);
+});
+
+after(async () => {
+  try {
+    if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  } finally {
+    try {
+      await db?.end();
+      if (schemaCreated) await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+    } finally {
+      await admin?.end();
+    }
+  }
+});
+
+test("allows only one reading per slot even when two requests arrive together", async () => {
+  const results = await Promise.all([add(owner.cookie, reading(1)), add(owner.cookie, reading(1, 101))]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409]);
+  assert.equal(results.find(({ status }) => status === 409).json.error.code, "SLOT_TAKEN");
+  const list = await request("/readings?date=2024-03-05", { cookie: owner.cookie });
+  assert.equal(list.json.totalRecords, 1);
+});
+
+test("updates a reading in place, rejects a move onto an occupied slot, and deletes", async () => {
+  const created = await add(owner.cookie, reading(2, 110, "2024-03-04"));
+  assert.equal(created.status, 201);
+  const row = created.json.reading;
+  const occupied = await add(owner.cookie, reading(3, 140, row.date));
+  assert.equal(occupied.status, 201);
+  const path = "/readings/" + row.id;
+  const updated = await request(path, { method: "PUT", cookie: owner.cookie, data: reading(2, 112, row.date) });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.json.reading, { ...row, value: 112 });
+  const conflict = await request(path, { method: "PUT", cookie: owner.cookie, data: reading(3, 130, row.date) });
+  assert.equal(conflict.status, 409);
+  const deleted = await request(path, { method: "DELETE", cookie: owner.cookie });
+  assert.equal(deleted.status, 204);
+  const list = await request("/readings?date=" + row.date, { cookie: owner.cookie });
+  assert.deepEqual(list.json.readings, [occupied.json.reading]);
+});
+
+test("requires a session and limits each account to its own readings and reports", async () => {
+  const date = "2024-02-10";
+  const own = await add(owner.cookie, reading(1, 120, date));
+  const theirs = await add(other.cookie, reading(1, 155, date));
+  assert.equal(own.status, 201);
+  assert.equal(theirs.status, 201);
+  const path = "/readings/" + own.json.reading.id;
+  assert.equal((await request("/readings")).status, 401);
+  assert.equal((await request("/reports")).status, 401);
+  assert.equal((await request(path, { cookie: other.cookie, method: "PUT", data: reading(1, 300, date) })).status, 404);
+  assert.equal((await request(path, { cookie: other.cookie, method: "DELETE" })).status, 404);
+  const report = await request("/reports?date=" + date, { cookie: other.cookie });
+  assert.deepEqual(report.json.reports.daily.readings, [theirs.json.reading]);
+  const list = await request("/readings?date=" + date, { cookie: owner.cookie });
+  assert.deepEqual(list.json.readings, [own.json.reading]);
+});
+
+test("paginates in date and slot order and rejects invalid inputs", async () => {
+  const date = "2024-03-03";
+  assert.equal((await add(owner.cookie, reading(1, 115, date))).status, 201);
+  const created = await add(owner.cookie, reading(4, 117, date));
+  assert.equal(created.status, 201);
+  const query = "/readings?date=" + date + "&limit=1&page=";
+  const first = await request(query + "1", { cookie: owner.cookie });
+  const second = await request(query + "2", { cookie: owner.cookie });
+  assert.equal(first.json.totalPages, 2);
+  assert.equal(first.json.readings[0].slot, 1);
+  assert.deepEqual(second.json.readings, [created.json.reading]);
+  assert.deepEqual((await request(query + "3", { cookie: owner.cookie })).json.readings, []);
+  assert.equal((await request(query + "0", { cookie: owner.cookie })).status, 400);
+  for (const data of [reading(5), reading(1, 100.25), reading(1, 100, "2024-03-06")]) {
+    assert.equal((await add(owner.cookie, data)).status, 400);
+  }
+});
+
+test("reports previous calendar month separately from month-to-date and trend", async () => {
+  const newAccount = await request("/auth/signup", { method: "POST", data: account("Reporter") });
+  assert.equal(newAccount.status, 201);
+  const { cookie } = newAccount;
+  for (const item of [
+    reading(1, 165, "2024-01-31"), reading(1, 100, "2024-02-01"), reading(4, 120, "2024-02-29"),
+    reading(1, 130, "2024-03-01"), reading(1, 110, "2024-03-05"),
+  ]) assert.equal((await add(cookie, item)).status, 201);
+  const { json: { reports, trend } } = await request("/reports?date=2024-03-05", { cookie });
+  assert.deepEqual(reports.previousMonth, {
+    start: "2024-02-01", end: "2024-02-29", highest: 120, lowest: 100, average: 110, count: 2,
+  });
+  assert.equal(reports.monthToDate.average, 120);
+  assert.equal(reports.daily.average, 110);
+  assert.deepEqual(trend, [reading(1, 130, "2024-03-01"), reading(1, 110)]);
+});
+
+test("rotates login sessions, revokes logout and expires sessions after 12 hours", async () => {
+  const data = account("Owner");
+  const login = (cookie) => request("/auth/login", { method: "POST", data, cookie });
+  const me = (cookie) => request("/auth/me", { cookie });
+  const first = await login();
+  const rotated = await login(first.cookie);
+  assert.equal(first.status, 200);
+  assert.equal(rotated.status, 200);
+  assert.match(rotated.setCookie, /HttpOnly/i);
+  assert.match(rotated.setCookie, /SameSite=Strict/i);
+  assert.equal((await me(first.cookie)).status, 401);
+  assert.equal((await me(rotated.cookie)).status, 200);
+  assert.equal((await request("/auth/logout", { method: "POST", cookie: rotated.cookie })).status, 204);
+  assert.equal((await me(rotated.cookie)).status, 401);
+  assert.equal((await me(owner.cookie)).status, 200);
+  try {
+    time = new Date(clock.getTime() + 12 * 60 * 60_000 - 1000);
+    assert.equal((await me(other.cookie)).status, 200);
+    time = new Date(clock.getTime() + 12 * 60 * 60_000);
+    assert.equal((await me(other.cookie)).status, 401);
+  } finally {
+    time = clock;
+  }
+});
