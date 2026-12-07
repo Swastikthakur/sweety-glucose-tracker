@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import bcrypt from "bcryptjs";
 import express from "express";
 import { jwtVerify, SignJWT } from "jose";
-import { AppError, SLOTS, credentials, localToday, readingInput, reportRanges, reportsFor } from "./domain.js";
+import { AppError, SLOTS, credentials, localToday, readingInput, readingQuery, reportRanges, reportsFor } from "./domain.js";
 
 const COOKIE = "sweety_session";
 const TTL_MS = 12 * 60 * 60 * 1000;
@@ -191,6 +191,29 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     }
   }
 
+  app.get("/api/readings", requireUser, async (req, res) => {
+    const { page, limit, date } = readingQuery(req.query, today());
+    const { rows: [result] } = await db.query(
+      `WITH matching AS NOT MATERIALIZED (
+         SELECT id, reading_date, slot, value_mg_dl FROM reading
+         WHERE user_id=$1 AND ($2::date IS NULL OR reading_date=$2::date)
+       ), page_rows AS (
+         SELECT ${READING_COLUMNS}
+         FROM matching ORDER BY reading_date DESC, slot ASC
+         LIMIT $3 OFFSET $4
+       )
+       SELECT (SELECT count(*)::int FROM matching) AS total,
+              COALESCE((SELECT json_agg(page_rows ORDER BY date DESC, slot ASC) FROM page_rows), '[]') AS readings`,
+      [req.user.id, date, limit, (page - 1) * limit],
+    );
+    res.json({
+      readings: result.readings,
+      page,
+      limit,
+      totalRecords: result.total,
+      totalPages: Math.ceil(result.total / limit),
+    });
+  });
   app.post("/api/readings", requireUser, (req, res) => writeReading(req, res, "insert"));
   app.put("/api/readings/:id", requireUser, (req, res) => writeReading(req, res, "update"));
   app.delete("/api/readings/:id", requireUser, async (req, res) => {

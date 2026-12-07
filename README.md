@@ -20,4 +20,6 @@ For frontend development, keep the API running on port 3001 and run `npm run cli
 
 Sessions expire after 12 hours and are revoked on sign-out. If you were signed in before the JWT update, sign in again. Set `COOKIE_SECURE=true` when serving over HTTPS.
 
+Reading history shows 20 entries per page, newest dates first. The authenticated endpoint is `GET /api/readings?page=1&limit=20`. The maximum limit is 100; add `date=YYYY-MM-DD` to filter by day.
+
 Use fictional data only. This is not a medical product.

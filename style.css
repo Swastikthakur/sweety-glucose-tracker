@@ -71,3 +71,7 @@ footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 1r
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 850px) { .reports { grid-template-columns: 1fr; } .report { min-height: 0; } .numbers { grid-template-columns: repeat(4,1fr); } }
 @media (max-width: 630px) { .auth-layout,.layout { grid-template-columns: 1fr; } .dashboard { margin-top: 1rem; } .toolbar { flex-wrap: wrap; } }
+
+.history { margin-top: 1rem; }
+.history > .hint { margin-top: .35rem; }
+.history-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .8rem; }

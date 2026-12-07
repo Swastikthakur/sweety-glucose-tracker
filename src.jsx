@@ -101,6 +101,57 @@ function ReportCard({ title, report }) {
   </article>;
 }
 
+function ReadingHistory({ version, onSelectDate, onUser, pending }) {
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [state, setState] = useState(null);
+  const key = `${page}:${version}:${retry}`;
+  const current = state?.key === key ? state : null;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api(`/readings?page=${page}&limit=20`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, result.totalPages);
+        if (page > lastPage) setPage(lastPage);
+        else setState({ key, result });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) onUser(null);
+        else setState({ key, error });
+      });
+    return () => controller.abort();
+  }, [page, key, onUser]);
+
+  const result = current?.result;
+  return <section className="card history" aria-labelledby="reading-history-heading">
+    <h3 id="reading-history-heading">Reading history</h3>
+    <p className="hint">Newest first. Select a date to open its daily log.</p>
+    {current?.error ? <>
+      <Message error={current.error}/>
+      <button type="button" className="secondary" onClick={() => setRetry((value) => value + 1)}>Retry history</button>
+    </> : !result ? <p role="status">Loading history…</p>
+      : result.readings.length ? <table>
+        <caption className="sr-only">Paginated glucose readings</caption>
+        <thead><tr><th scope="col">Date</th><th scope="col">Time slot</th><th scope="col">mg/dL</th></tr></thead>
+        <tbody>{result.readings.map((row) => <tr key={row.id}>
+          <td><button type="button" className="slim" disabled={pending}
+            onClick={() => onSelectDate(row.date)}>{formatDate(row.date)}</button></td>
+          <td>{slots[row.slot - 1]}</td><td className="value">{row.value}</td>
+        </tr>)}</tbody>
+      </table> : <p className="empty">No readings in your history yet.</p>}
+    {(!result || result.totalPages > 1) && <nav className="history-pages" aria-label="Reading history pages">
+      <button type="button" className="secondary" disabled={pending || !result || page === 1}
+        onClick={() => setPage((value) => value - 1)}>Previous</button>
+      <span className="hint" role="status">{result ? `Page ${page} of ${result.totalPages}` : `Page ${page}`}</span>
+      <button type="button" className="secondary" disabled={pending || !result || page >= result.totalPages}
+        onClick={() => setPage((value) => value + 1)}>Next</button>
+    </nav>}
+  </section>;
+}
+
 function Dashboard({ user, today, onUser }) {
   const [date, setDate] = useState(today);
   const [form, setForm] = useState(() => blank(today));
@@ -238,6 +289,7 @@ function Dashboard({ user, today, onUser }) {
               </div>}
             </div>
           </>}
+        <ReadingHistory version={version} onSelectDate={selectDate} onUser={onUser} pending={pending}/>
       </section>
     </div>
   </main>;

@@ -90,3 +90,19 @@ export function reportsFor(ranges, readings) {
     return [name, { ...range, ...stats, ...(name === "daily" ? { readings: rows } : {}) }];
   }));
 }
+
+export function readingQuery(query, today) {
+  function positive(key, fallback, max) {
+    if (query[key] === undefined) return fallback;
+    const value = str(query[key]);
+    if (!/^[1-9]\d{0,5}$/.test(value) || Number(value) > max) {
+      throw invalid(key, `Enter a ${key} from 1 to ${max}.`);
+    }
+    return Number(value);
+  }
+  return {
+    page: positive("page", 1, 10000),
+    limit: positive("limit", 20, 100),
+    date: query.date === undefined ? null : validatedDate(query.date, today),
+  };
+}
