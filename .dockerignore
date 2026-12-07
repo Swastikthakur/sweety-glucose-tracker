@@ -1,0 +1,14 @@
+*
+!package.json
+!package-lock.json
+!index.html
+!src.jsx
+!GlucoseTrend.jsx
+!style.css
+!vite.config.js
+!app.js
+!domain.js
+!main.js
+!setup.js
+!schema.sql
+!docker-start.sh

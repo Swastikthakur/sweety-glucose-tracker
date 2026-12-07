@@ -2,6 +2,24 @@
 
 A personal glucose journal with up to four readings per day and daily, month-to-date, and previous-month reports. It uses React, Express, and PostgreSQL.
 
+## Run with Docker Compose
+
+With Docker and the Compose plugin installed, run:
+
+```bash
+docker compose up --build
+```
+
+Open http://127.0.0.1:3001 when the app is ready. PostgreSQL stays inside the Compose network and its data survives `docker compose down`. If port 3001 is in use, run `SWEETY_PORT=3002 docker compose up --build` and open http://127.0.0.1:3002.
+
+Create an account in the app, or load fictional demo readings:
+
+```bash
+docker compose exec -e DEMO_PASSWORD=local-sweety-demo-84 app node setup.js seed
+```
+
+The demo email is `demo@example.test`. The Compose database password is for local review only. By default, the app generates a fresh signing secret each time it starts, so you sign in again after a restart. To keep sessions across restarts, supply your own random `JWT_SECRET` through the environment.
+
 ## Run locally
 
 Use Node.js 24 and a local PostgreSQL database. Copy `.env.example` to `.env` and set `DATABASE_URL` to your own database. Generate a signing secret with `openssl rand -hex 32` and set it as `JWT_SECRET` in `.env`. Keep this secret out of Git.
