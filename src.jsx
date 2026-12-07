@@ -1,0 +1,272 @@
+import React, { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import "./style.css";
+
+const slots = ["Morning (fasting)", "After breakfast", "After lunch", "After dinner"];
+const reports = [
+  ["daily", "Daily"], ["monthToDate", "Month to date"], ["previousMonth", "Previous month"],
+];
+const formatter = new Intl.DateTimeFormat("en-IN", {
+  dateStyle: "medium", timeZone: "UTC",
+});
+const formatDate = (value) => formatter.format(new Date(value + "T00:00:00Z"));
+const blank = (date, unavailable = []) => ({
+  date, slot: String(slots.findIndex((_, index) => !unavailable.includes(index + 1)) + 1 || 1),
+  value: "",
+});
+
+async function api(path, options = {}) {
+  const { method = "GET", data, signal } = options;
+  const response = await fetch("/api" + path, {
+    method, signal, credentials: "same-origin",
+    ...(method !== "GET" ? {
+      headers: { "Content-Type": "application/json", "X-Sweety-Request": "1" },
+      body: JSON.stringify(data ?? {}),
+    } : {}),
+  });
+  if (response.status === 204) return null;
+  const json = await response.json();
+  if (!response.ok) {
+    const err = new Error(json.error?.message ?? "The request failed.");
+    Object.assign(err, { status: response.status, field: json.error?.field });
+    throw err;
+  }
+  return json;
+}
+
+function Message({ error }) {
+  if (!error) return null;
+  return <p className="error" role="alert">{error.message}</p>;
+}
+
+function Auth({ onUser }) {
+  const [signup, setSignup] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    setError(null);
+    setBusy(true);
+    try {
+      const { user } = await api("/auth/" + (signup ? "signup" : "login"), { method: "POST", data });
+      onUser(user);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <main className="auth-layout">
+    <section className="welcome">
+      <div className="eyebrow">YOUR DAILY GLUCOSE LOG</div>
+      <h1>A clearer view of your readings.</h1>
+      <p>Log up to four readings a day and review your history in one place.</p>
+      <div className="pulse" aria-hidden="true">
+        <svg viewBox="0 0 260 75"><path d="M2 42h60l15-17 19 35 22-58 19 40h123" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/></svg>
+      </div>
+    </section>
+    <section className="card auth-card">
+      <h2>{signup ? "Create an account" : "Sign in"}</h2>
+      <p className="muted">{signup ? "Start a private log." : "Open your personal glucose log."}</p>
+      <form onSubmit={submit} key={String(signup)}>
+        {signup && <label>Name<input name="name" autoComplete="name" required maxLength={80}/></label>}
+        <label>Email<input type="email" name="email" autoComplete="email" required maxLength={254}/></label>
+        <label>Password<input type="password" name="password" autoComplete={signup ? "new-password" : "current-password"}
+          required minLength={signup ? 8 : undefined}/></label>
+        {signup && <p className="hint">Use at least 8 characters.</p>}
+        <Message error={error}/>
+        <button type="submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
+      </form>
+      <button type="button" className="slim" disabled={busy} onClick={() => { setSignup(!signup); setError(null); }}>
+        {signup ? "Already have an account? Sign in" : "New here? Create an account"}
+      </button>
+    </section>
+  </main>;
+}
+
+function ReportCard({ title, report }) {
+  return <article className="card report">
+    <h3>{title}</h3>
+    <p className="hint">{formatDate(report.start)}{report.end !== report.start ? " to " + formatDate(report.end) : ""}</p>
+    {report.count ? <dl className="numbers">
+      <div><dt>Average</dt><dd>{report.average.toFixed(1)}</dd></div>
+      <div><dt>Lowest</dt><dd>{report.lowest}</dd></div>
+      <div><dt>Highest</dt><dd>{report.highest}</dd></div>
+      <div><dt>Count</dt><dd>{report.count}</dd></div>
+    </dl> : <p className="empty">No readings for this period.</p>}
+  </article>;
+}
+
+function Dashboard({ user, today, onUser }) {
+  const [date, setDate] = useState(today);
+  const [form, setForm] = useState(() => blank(today));
+  const [editing, setEditing] = useState(null);
+  const [data, setData] = useState(null);
+  const [version, setVersion] = useState(0);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [formError, setFormError] = useState(null);
+  const [fetchError, setFetchError] = useState(null);
+  const [removal, setRemoval] = useState(null);
+  const reportData = data?.date === date && data.version === version ? data.reports : null;
+  const rows = reportData?.daily.readings ?? [];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api("/reports?date=" + encodeURIComponent(date), { signal: controller.signal })
+      .then(({ reports }) => { setData({ date, version, reports }); setFetchError(null); })
+      .catch((err) => {
+        if (err.name === "AbortError") return;
+        if (err.status === 401) onUser(null);
+        else setFetchError({ date, version, error: err });
+      });
+    return () => controller.abort();
+  }, [date, version, onUser]);
+
+  function selectDate(newDate) {
+    if (!newDate) return;
+    setDate(newDate); setForm(blank(newDate)); setEditing(null); setRemoval(null); setFormError(null); setNotice("");
+  }
+
+  function change(field, value) {
+    setForm((current) => ({ ...current, [field]: value }));
+    setNotice("");
+  }
+
+  function edit(row) {
+    setForm({ date: row.date, slot: String(row.slot), value: String(row.value) });
+    setEditing(row.id); setRemoval(null); setFormError(null); setNotice("");
+    document.getElementById("reading-value")?.focus();
+  }
+
+  async function mutate(operation, path, payload, success) {
+    setNotice(""); setFormError(null); setPending(true);
+    try {
+      await api(path, { method: operation, data: payload });
+      const destination = payload?.date ?? date;
+      const usedSlots = destination === date && operation !== "DELETE"
+        ? [...rows.map((row) => row.slot), payload.slot] : [];
+      setDate(destination); setForm(blank(destination, usedSlots)); setEditing(null);
+      setRemoval(null); setVersion((number) => number + 1); setNotice(success);
+    } catch (err) {
+      if (err.status === 401) onUser(null);
+      else setFormError(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function save(event) {
+    event.preventDefault();
+    if (pending) return;
+    mutate(editing ? "PUT" : "POST", editing ? "/readings/" + editing : "/readings",
+      { date: form.date, slot: Number(form.slot), value: form.value === "" ? null : Number(form.value) },
+      editing ? "Reading updated." : "Reading added.");
+  }
+
+  async function logout() {
+    setPending(true); setFormError(null);
+    try { await api("/auth/logout", { method: "POST" }); onUser(null); }
+    catch (err) { setFormError(err); }
+    finally { setPending(false); }
+  }
+
+  const loadError = fetchError?.date === date && fetchError.version === version && fetchError.error;
+  return <main className="dashboard">
+    <section className="intro">
+      <div><div className="eyebrow">PERSONAL LOG</div><h1>Glucose journal</h1><p className="muted">Signed in as {user.name}</p></div>
+      <button type="button" className="secondary" disabled={pending} onClick={logout}>Sign out</button>
+    </section>
+    <section className="toolbar" aria-label="Report date">
+      <label>View date <input type="date" value={date} max={today}
+        disabled={pending} onChange={(event) => selectDate(event.target.value)} /></label>
+      <span className="hint">Values in mg/dL</span>
+    </section>
+    <div className="layout">
+      <section className="card entry">
+        <h2>{editing ? "Edit reading" : "Add reading"}</h2>
+        <p className="muted">One reading per time slot.</p>
+        <form onSubmit={save} noValidate>
+          <label>Date<input type="date" max={today} value={form.date} required
+            onChange={(event) => change("date", event.target.value)}/></label>
+          <label>Time slot<select value={form.slot} onChange={(event) => change("slot", event.target.value)}>
+            {slots.map((slot, i) => <option key={slot} value={i + 1}>{slot}</option>)}
+          </select></label>
+          <label>Glucose (mg/dL)<input type="number" id="reading-value" min="40" max="600" step="1"
+            inputMode="numeric" required value={form.value} placeholder="e.g. 105"
+            aria-invalid={formError?.field === "value" || undefined}
+            onChange={(event) => change("value", event.target.value)}/></label>
+          <div className="actions">
+            <button disabled={pending} type="submit">{pending ? "Please wait…" : editing ? "Save changes" : "Add reading"}</button>
+            {editing && <button className="secondary" disabled={pending} type="button"
+              onClick={() => { setEditing(null); setForm(blank(date, rows.map((r) => r.slot))); setFormError(null); }}>Cancel edit</button>}
+          </div>
+        </form>
+        <Message error={formError}/>
+        <p className="success" role="status">{notice}</p>
+      </section>
+      <section className="results" aria-label="Reports">
+        <div className="section-head"><h2>Reports</h2><span className="hint">{formatDate(date)}</span></div>
+        {loadError ? <><Message error={loadError}/><button className="secondary" onClick={() => setVersion(version + 1)}>Try again</button></>
+          : !reportData ? <p role="status">Loading readings…</p> : <>
+            <div className="reports">{reports.map(([key, label]) =>
+              <ReportCard key={key} title={label} report={reportData[key]}/>)}</div>
+            <div className="card details">
+              <h3>Daily readings</h3>
+              {rows.length ? <table>
+                <caption className="sr-only">Readings on {formatDate(date)}</caption>
+                <thead><tr><th scope="col">Time slot</th><th scope="col">mg/dL</th><th scope="col">Actions</th></tr></thead>
+                <tbody>{rows.map((row) => <tr key={row.id}>
+                  <td>{slots[row.slot - 1]}</td><td className="value">{row.value}</td>
+                  <td><div className="row-actions">
+                    <button type="button" className="slim" disabled={pending} onClick={() => edit(row)}
+                      aria-label={"Edit " + slots[row.slot - 1]}>Edit</button>
+                    <button type="button" className="slim danger" disabled={pending} onClick={() => setRemoval(row.id)}
+                      aria-label={"Delete " + slots[row.slot - 1]}>Delete</button>
+                  </div></td>
+                </tr>)}</tbody>
+              </table> : <p className="empty">No readings for this date. Add one using the form.</p>}
+              {removal && <div className="confirm" role="group" aria-label="Confirm deletion">
+                <span>Delete this reading?</span>
+                <button className="delete" type="button" disabled={pending}
+                  onClick={() => mutate("DELETE", "/readings/" + removal, null, "Reading deleted.")}>Delete reading</button>
+                <button className="secondary" type="button" disabled={pending} onClick={() => setRemoval(null)}>Cancel</button>
+              </div>}
+            </div>
+          </>}
+      </section>
+    </div>
+  </main>;
+}
+
+function App() {
+  const [user, setUser] = useState(undefined);
+  const [today, setToday] = useState(null);
+  const [initialError, setInitialError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    Promise.all([
+      api("/today", options),
+      api("/auth/me", options).catch((error) => { if (error.status === 401) return { user: null }; throw error; }),
+    ]).then(([calendar, auth]) => { setToday(calendar.date); setUser(auth.user); })
+      .catch((err) => { if (err.name !== "AbortError") setInitialError(err); });
+    return () => controller.abort();
+  }, [attempt]);
+
+  return <>
+    <header className="top"><div><span className="brand-icon" aria-hidden="true">S</span> Sweety</div><span className="top-note">GLUCOSE LOG</span></header>
+    {initialError ? <main className="dashboard"><Message error={initialError}/>
+      <button onClick={() => { setInitialError(null); setAttempt(attempt + 1); }}>Try again</button></main>
+      : user === undefined ? <main className="dashboard" role="status">Opening Sweety…</main>
+        : user ? <Dashboard user={user} today={today} onUser={setUser}/> : <Auth onUser={setUser}/>}
+    <footer>Personal tracking demo. Not medical advice.</footer>
+  </>;
+}
+
+createRoot(document.getElementById("root")).render(<App/>);
