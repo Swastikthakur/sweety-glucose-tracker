@@ -46,7 +46,7 @@ export default function GlucoseTrend({ range, readings, slots }) {
     {points.length > 0 && <p className="hint">Select a point to replay its day, or choose a date below.</p>}
     {points.length === 0 ? <p className="empty">No readings to plot for this period.</p>
       : <div className="trend-plot">
-        <ResponsiveContainer width="100%" height={220} minWidth={0}>
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
           <LineChart data={points} margin={{ top: 10, right: 13, bottom: 5, left: 0 }}
             title="Month-to-date glucose readings in mg/dL">
             <CartesianGrid stroke="#dbe5db" vertical={false}/>
