@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import pg from "pg";
 import { createApp } from "./app.js";
@@ -17,6 +19,7 @@ let admin;
 let db;
 let schemaCreated = false;
 let server;
+let staticDir;
 let base;
 let owner;
 let other;
@@ -50,7 +53,9 @@ before(async () => {
   testUrl.searchParams.set("options", "-c search_path=" + schema);
   db = new pg.Pool({ connectionString: testUrl.toString(), connectionTimeoutMillis: 5000 });
   await db.query(await readFile(new URL("./schema.sql", import.meta.url), "utf8"));
-  const app = await createApp({ db, jwtSecret: randomBytes(32).toString("hex"), now: () => time });
+  staticDir = await mkdtemp(join(tmpdir(), "sweety-web-"));
+  await writeFile(join(staticDir, "index.html"), "<!doctype html><title>Sweety</title>");
+  const app = await createApp({ db, jwtSecret: randomBytes(32).toString("hex"), now: () => time, staticDir });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = "http://127.0.0.1:" + server.address().port;
@@ -69,8 +74,23 @@ after(async () => {
       if (schemaCreated) await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
     } finally {
       await admin?.end();
+      if (staticDir) await rm(staticDir, { recursive: true, force: true });
     }
   }
+});
+
+test("returns a 404 document for an unknown page without catching missing APIs or assets", async () => {
+  const headers = { Accept: "text/html" };
+  assert.equal((await fetch(base + "/", { headers })).status, 200);
+  const missingPage = await fetch(base + "/unknown/sweety", { headers });
+  assert.equal(missingPage.status, 404);
+  assert.match(await missingPage.text(), /<title>Sweety<\/title>/);
+  const missingApi = await fetch(base + "/api/unknown", { headers });
+  assert.equal(missingApi.status, 404);
+  assert.equal((await missingApi.json()).error.code, "NOT_FOUND");
+  const missingAsset = await fetch(base + "/assets/unknown.js", { headers: { Accept: "application/javascript" } });
+  assert.equal(missingAsset.status, 404);
+  assert.doesNotMatch(await missingAsset.text(), /<title>Sweety<\/title>/);
 });
 
 test("allows only one reading per slot even when two requests arrive together", async () => {

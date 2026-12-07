@@ -235,7 +235,17 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     res.json({ reports: reportsFor(ranges, rows), trend });
   });
   app.use("/api", (_req, _res, next) => next(new AppError(404, "NOT_FOUND", "Endpoint not found.")));
-  if (staticDir) app.use(express.static(resolve(staticDir), { index: "index.html" }));
+  if (staticDir) {
+    const webRoot = resolve(staticDir);
+    app.use(express.static(webRoot, { index: "index.html" }));
+    app.use((req, res, next) => {
+      // Serve the app's 404 screen for page visits, not missing API routes or assets.
+      if (!["GET", "HEAD"].includes(req.method) || !req.get("Accept")?.includes("text/html") || !req.accepts("html")) {
+        return next();
+      }
+      return res.status(404).sendFile("index.html", { root: webRoot });
+    });
+  }
 
   app.use((error, _req, res, next) => {
     if (res.headersSent) return next(error);

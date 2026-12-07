@@ -42,6 +42,8 @@ Reading history shows 20 entries per page, newest dates first. The authenticated
 
 The trend chart shows individual readings from the first day of the selected month through the selected date. The tooltip shows the reading date, time slot, and value in mg/dL. Select a chart point or use the Day Replay date picker to highlight a day and review its four time slots. Missing readings are shown as “Not logged.” The cards respect reduced-motion preferences.
 
+Loading indicators appear while Sweety waits for a response. Unknown page links show a 404 and a link back home. Motion is optional and respects your system settings.
+
 Use fictional data only. This is not a medical product.
 
 ## Run tests

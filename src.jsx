@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
@@ -41,10 +41,30 @@ function Message({ error }) {
   return <p className="error" role="alert">{error.message}</p>;
 }
 
+function Spinner() {
+  return <span className="spinner" aria-hidden="true"/>;
+}
+
+function Loading({ children }) {
+  return <p className="loading" role="status"><Spinner/>{children}</p>;
+}
+
+function NotFound() {
+  return <main className="dashboard">
+    <section className="card not-found" aria-labelledby="not-found-heading">
+      <p className="eyebrow">ERROR 404</p>
+      <h1 id="not-found-heading">Page not found</h1>
+      <p className="muted">This link does not lead to a page in Sweety.</p>
+      <a className="home-link" href="/">Back to Sweety</a>
+    </section>
+  </main>;
+}
+
 function Auth({ onUser }) {
   const [signup, setSignup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const progress = signup ? "Creating your account…" : "Signing in…";
 
   async function submit(event) {
     event.preventDefault();
@@ -81,7 +101,10 @@ function Auth({ onUser }) {
           required minLength={signup ? 8 : undefined}/></label>
         {signup && <p className="hint">Use at least 8 characters.</p>}
         <Message error={error}/>
-        <button type="submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
+        <button className="pending-button" type="submit" disabled={busy}>
+          {busy && <Spinner/>}{busy ? progress : signup ? "Create account" : "Sign in"}
+        </button>
+        <span className="sr-only" role="status">{busy ? progress : ""}</span>
       </form>
       <button type="button" className="slim" disabled={busy} onClick={() => { setSignup(!signup); setError(null); }}>
         {signup ? "Already have an account? Sign in" : "New here? Create an account"}
@@ -134,7 +157,7 @@ function ReadingHistory({ version, onSelectDate, onUser, pending }) {
     {current?.error ? <>
       <Message error={current.error}/>
       <button type="button" className="secondary" onClick={() => setRetry((value) => value + 1)}>Retry history</button>
-    </> : !result ? <p role="status">Loading history…</p>
+    </> : !result ? <Loading>Loading history…</Loading>
       : result.readings.length ? <table>
         <caption className="sr-only">Paginated glucose readings</caption>
         <thead><tr><th scope="col">Date</th><th scope="col">Time slot</th><th scope="col">mg/dL</th></tr></thead>
@@ -154,7 +177,8 @@ function ReadingHistory({ version, onSelectDate, onUser, pending }) {
   </section>;
 }
 
-export function Dashboard({ user, today, onUser }) {
+export function Dashboard({ user, today, onUser, signedIn = false }) {
+  const heading = useRef(null);
   const [date, setDate] = useState(today);
   const [form, setForm] = useState(() => blank(today));
   const [editing, setEditing] = useState(null);
@@ -167,6 +191,10 @@ export function Dashboard({ user, today, onUser }) {
   const [removal, setRemoval] = useState(null);
   const reportData = data?.date === date && data.version === version ? data.reports : null;
   const rows = reportData?.daily.readings ?? [];
+
+  useEffect(() => {
+    if (signedIn) heading.current?.focus({ preventScroll: true });
+  }, [signedIn]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -233,9 +261,9 @@ export function Dashboard({ user, today, onUser }) {
   }
 
   const loadError = fetchError?.date === date && fetchError.version === version && fetchError.error;
-  return <main className="dashboard">
+  return <main className={signedIn ? "dashboard dashboard-enter" : "dashboard"}>
     <section className="intro">
-      <div><div className="eyebrow">PERSONAL LOG</div><h1>Glucose journal</h1><p className="muted">Signed in as {user.name}</p></div>
+      <div><div className="eyebrow">PERSONAL LOG</div><h1 tabIndex={-1} ref={heading}>Glucose journal</h1><p className="muted">Signed in as {user.name}</p></div>
       <button type="button" className="secondary" disabled={pending} onClick={logout}>Sign out</button>
     </section>
     <section className="toolbar" aria-label="Report date">
@@ -258,21 +286,28 @@ export function Dashboard({ user, today, onUser }) {
             aria-invalid={formError?.field === "value" || undefined}
             onChange={(event) => change("value", event.target.value)}/></label>
           <div className="actions">
-            <button disabled={pending} type="submit">{pending ? "Please wait…" : editing ? "Save changes" : "Add reading"}</button>
+            <button className="pending-button" disabled={pending} type="submit">
+              {pending && <Spinner/>}{pending ? "Working…" : editing ? "Save changes" : "Add reading"}
+            </button>
             {editing && <button className="secondary" disabled={pending} type="button"
               onClick={() => { setEditing(null); setForm(blank(date, rows.map((r) => r.slot))); setFormError(null); }}>Cancel edit</button>}
           </div>
         </form>
         <Message error={formError}/>
-        <p className="success" role="status">{notice}</p>
+        <p className="success" role="status">{notice && <>
+          <svg className="success-mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+          {notice}
+        </>}</p>
       </section>
       <section className="results" aria-label="Reports">
         <div className="section-head"><h2>Reports</h2><span className="hint">{formatDate(date)}</span></div>
         {loadError ? <><Message error={loadError}/><button className="secondary" onClick={() => setVersion(version + 1)}>Try again</button></>
-          : !reportData ? <p role="status">Loading readings…</p> : <>
+          : !reportData ? <Loading>Loading readings…</Loading> : <>
             <div className="reports">{reports.map(([key, label]) =>
               <ReportCard key={key} title={label} report={reportData[key]}/>)}</div>
-            <Suspense fallback={<p role="status">Loading chart…</p>}>
+            <Suspense fallback={<Loading>Loading chart…</Loading>}>
               <GlucoseTrend range={reportData.monthToDate} readings={data.trend} slots={slots}/>
             </Suspense>
             <div className="card details">
@@ -304,7 +339,8 @@ export function Dashboard({ user, today, onUser }) {
   </main>;
 }
 
-function App() {
+function Journal() {
+  const [signedIn, setSignedIn] = useState(false);
   const [user, setUser] = useState(undefined);
   const [today, setToday] = useState(null);
   const [initialError, setInitialError] = useState(null);
@@ -320,12 +356,29 @@ function App() {
     return () => controller.abort();
   }, [attempt]);
 
+  function onSignIn(account) {
+    setSignedIn(true);
+    setUser(account);
+  }
+
+  if (initialError) return <main className="dashboard">
+    <Message error={initialError}/>
+    <button onClick={() => { setInitialError(null); setAttempt(attempt + 1); }}>Try again</button>
+  </main>;
+
+  if (user === undefined) return <main className="dashboard">
+    <section className="card startup"><Loading>Opening Sweety…</Loading></section>
+  </main>;
+
+  return user ? <Dashboard user={user} today={today} onUser={setUser} signedIn={signedIn}/>
+    : <Auth onUser={onSignIn}/>;
+}
+
+function App() {
+  const knownPage = ["/", "/index.html"].includes(window.location.pathname);
   return <>
     <header className="top"><div><span className="brand-icon" aria-hidden="true">S</span> Sweety</div><span className="top-note">GLUCOSE LOG</span></header>
-    {initialError ? <main className="dashboard"><Message error={initialError}/>
-      <button onClick={() => { setInitialError(null); setAttempt(attempt + 1); }}>Try again</button></main>
-      : user === undefined ? <main className="dashboard" role="status">Opening Sweety…</main>
-        : user ? <Dashboard user={user} today={today} onUser={setUser}/> : <Auth onUser={setUser}/>}
+    {knownPage ? <Journal/> : <NotFound/>}
     <footer>Personal tracking demo. Not medical advice.</footer>
   </>;
 }
