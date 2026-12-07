@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import bcrypt from "bcryptjs";
 import express from "express";
+import { jwtVerify, SignJWT } from "jose";
 import { AppError, SLOTS, credentials, localToday, readingInput, reportRanges, reportsFor } from "./domain.js";
 
 const COOKIE = "sweety_session";
@@ -14,9 +15,12 @@ const notFound = () => new AppError(404, "READING_NOT_FOUND", "Reading not found
 const isUuid = (value) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 
 function sessionToken(req) {
-  const token = req.headers.cookie?.split(";").map((s) => s.trim())
-    .find((s) => s.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
-  return /^[0-9a-f]{64}$/.test(token ?? "") ? token : null;
+  const token = req.headers.cookie
+    ?.split(";")
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(COOKIE + "="))
+    ?.slice(COOKIE.length + 1);
+  return token?.length <= 1024 && /^[\w.-]+$/.test(token) ? token : null;
 }
 
 function retryLimiter(maxAttempts, now) {
@@ -39,7 +43,9 @@ function retryLimiter(maxAttempts, now) {
   };
 }
 
-export async function createApp({ db, timeZone = "Asia/Kolkata", secureCookie = false, now = () => new Date(), staticDir }) {
+export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secureCookie = false, now = () => new Date(), staticDir }) {
+  const secret = Buffer.from(jwtSecret ?? "", "utf8");
+  if (secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 UTF-8 bytes.");
   const app = express();
   // Fail startup for unsupported time zones, not during the first write.
   localToday(timeZone, now());
@@ -66,26 +72,67 @@ export async function createApp({ db, timeZone = "Asia/Kolkata", secureCookie = 
   });
   app.use("/api", express.json({ limit: "8kb" }));
 
+  async function verifySession(req) {
+    const token = sessionToken(req);
+    if (!token) return null;
+    try {
+      const { payload } = await jwtVerify(token, secret, {
+        algorithms: ["HS256"],
+        issuer: "sweety",
+        audience: "sweety-web",
+        requiredClaims: ["exp", "iat", "sub", "jti"],
+        currentDate: now(),
+      });
+      return typeof payload.sub === "string" &&
+        isUuid(payload.sub) &&
+        typeof payload.jti === "string" &&
+        /^[0-9a-f]{64}$/.test(payload.jti)
+        ? payload
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function startSession(req, res, userId) {
-    const token = randomBytes(32).toString("hex");
+    const nonce = randomBytes(32).toString("hex");
     const time = now();
-    const previous = sessionToken(req);
-    if (previous) await db.query("DELETE FROM app_session WHERE token_hash=$1", [sha256(previous)]);
+    const previous = await verifySession(req);
+    if (previous)
+      await db.query(
+        "DELETE FROM app_session WHERE token_hash=$1 AND user_id=$2",
+        [sha256(previous.jti), previous.sub],
+      );
     await db.query("DELETE FROM app_session WHERE expires_at <= $1", [time]);
-    await db.query("INSERT INTO app_session(token_hash, user_id, expires_at) VALUES($1,$2,$3)", [
-      sha256(token), userId, new Date(time.getTime() + TTL_MS),
-    ]);
+    const expires = new Date(time.getTime() + TTL_MS);
+    await db.query(
+      "INSERT INTO app_session(token_hash, user_id, expires_at) VALUES($1,$2,$3)",
+      [sha256(nonce), userId, expires],
+    );
+    const token = await new SignJWT({})
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setIssuer("sweety")
+      .setAudience("sweety-web")
+      .setSubject(userId)
+      .setJti(nonce)
+      .setIssuedAt(Math.floor(time.getTime() / 1000))
+      .setExpirationTime(Math.floor(expires.getTime() / 1000))
+      .sign(secret);
     res.cookie(COOKIE, token, { ...cookieOpts, maxAge: TTL_MS });
   }
 
   async function requireUser(req, _res, next) {
-    const token = sessionToken(req);
-    if (!token) throw new AppError(401, "SIGN_IN", "Sign in to continue.");
-    const { rows: [user] } = await db.query(
-      "SELECT u.id, u.name, u.email FROM app_session s JOIN app_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2",
-      [sha256(token), now()],
+    const loginRequired = () =>
+      new AppError(401, "SIGN_IN", "Sign in to continue.");
+    const session = await verifySession(req);
+    if (!session) throw loginRequired();
+    const {
+      rows: [user],
+    } = await db.query(
+      "SELECT u.id, u.name, u.email FROM app_session s JOIN app_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.id=$3",
+      [sha256(session.jti), now(), session.sub],
     );
-    if (!user) throw new AppError(401, "SIGN_IN", "Sign in to continue.");
+    if (!user) throw loginRequired();
     req.user = user;
     return next();
   }
@@ -115,8 +162,12 @@ export async function createApp({ db, timeZone = "Asia/Kolkata", secureCookie = 
     res.json({ user: { id: match.id, name: match.name, email: match.email } });
   });
   app.post("/api/auth/logout", async (req, res) => {
-    const token = sessionToken(req);
-    if (token) await db.query("DELETE FROM app_session WHERE token_hash=$1", [sha256(token)]);
+    const session = await verifySession(req);
+    if (session)
+      await db.query(
+        "DELETE FROM app_session WHERE token_hash=$1 AND user_id=$2",
+        [sha256(session.jti), session.sub],
+      );
     res.clearCookie(COOKIE, cookieOpts).status(204).end();
   });
   app.get("/api/auth/me", requireUser, (req, res) => res.json({ user: req.user }));

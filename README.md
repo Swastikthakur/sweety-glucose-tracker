@@ -4,7 +4,7 @@ A personal glucose journal with up to four readings per day and daily, month-to-
 
 ## Run locally
 
-Use Node.js 24 and a local PostgreSQL database. Copy `.env.example` to `.env` and set `DATABASE_URL` to your own database.
+Use Node.js 24 and a local PostgreSQL database. Copy `.env.example` to `.env` and set `DATABASE_URL` to your own database. Generate a signing secret with `openssl rand -hex 32` and set it as `JWT_SECRET` in `.env`. Keep this secret out of Git.
 
 ```bash
 npm ci
@@ -17,5 +17,7 @@ npm start
 Open http://127.0.0.1:3001 and sign in as `demo@example.test` with the password passed to the seed command, or create an account. The seed is optional.
 
 For frontend development, keep the API running on port 3001 and run `npm run client` in a second terminal. Open http://localhost:5173.
+
+Sessions expire after 12 hours and are revoked on sign-out. If you were signed in before the JWT update, sign in again. Set `COOKIE_SECURE=true` when serving over HTTPS.
 
 Use fictional data only. This is not a medical product.

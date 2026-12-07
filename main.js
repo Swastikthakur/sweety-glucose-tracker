@@ -5,6 +5,10 @@ import { localToday } from "./domain.js";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("Copy .env.example to .env and set DATABASE_URL.");
+const jwtSecret = process.env.JWT_SECRET;
+if (Buffer.byteLength(jwtSecret ?? "", "utf8") < 32) {
+  throw new Error("Set JWT_SECRET to a random secret of at least 32 bytes.");
+}
 const port = Number(process.env.PORT ?? 3001);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT.");
 const timeZone = process.env.APP_TIME_ZONE ?? "Asia/Kolkata";
@@ -13,7 +17,7 @@ const db = new pg.Pool({ connectionString: url, max: 8, connectionTimeoutMillis:
 db.on("error", (error) => console.error("Idle PostgreSQL connection failed", error.code ?? error.name));
 try {
   await db.query("SELECT 1 FROM app_user LIMIT 1");
-  const app = await createApp({ db, timeZone,
+  const app = await createApp({ db, jwtSecret, timeZone,
     secureCookie: process.env.COOKIE_SECURE === "true",
     staticDir: fileURLToPath(new URL("./dist", import.meta.url)),
   });
