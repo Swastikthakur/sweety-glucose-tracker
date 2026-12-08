@@ -55,9 +55,9 @@ The screenshots show the app running in Chromium with fictional demo data.
 | --- | --- |
 | ![Patient journal with readings and reports](sweety-patient.png) | ![Read-only reports for the assigned demo patient](sweety-doctor.png) |
 
-| Monthly chart and Day Replay | Duplicate reading validation |
+| Monthly chart and Day Replay | Full-day reading limit |
 | --- | --- |
-| ![Monthly glucose chart and Day Replay](sweety-trend.png) | ![Validation message for a duplicate reading](sweety-validation.png) |
+| ![Monthly glucose chart and Day Replay](sweety-trend.png) | ![Neutral status note when all four reading slots are logged](sweety-validation.png) |
 
 ## Notes
 

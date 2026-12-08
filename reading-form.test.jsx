@@ -109,10 +109,24 @@ test("suggests the freed slot after a reading is moved", async () => {
   expect(screen.getByLabelText("Time slot")).toHaveValue("1");
 });
 
+test("disables logged slots when adding without blocking the original slot during editing", async () => {
+  const { driver } = mount({ readings: [stored, { ...stored, id: "lunch", slot: 3 }] });
+  const edit = await screen.findByRole("button", { name: "Edit Morning (fasting)" });
+  expect(screen.getByRole("option", { name: "Morning (fasting) (logged)" })).toBeDisabled();
+  expect(screen.getByRole("option", { name: "After lunch (logged)" })).toBeDisabled();
+  expect(screen.getByLabelText("Time slot")).toHaveValue("2");
+  await driver.click(edit);
+  expect(screen.getByRole("option", { name: "Morning (fasting)" })).toBeEnabled();
+  expect(screen.getByRole("option", { name: "After lunch (logged)" })).toBeDisabled();
+  expect(screen.getByLabelText("Time slot")).toHaveValue("1");
+});
+
 test("a full day blocks adding without blocking in-place edit or another date", async () => {
   const readings = [1, 2, 3, 4].map((slot) => ({ ...stored, id: "reading-" + slot, slot }));
   const { driver, writes } = mount({ readings });
-  expect(await screen.findByText("You can add only 4 readings per day.")).toBeVisible();
+  const note = await screen.findByText("You can add only 4 readings per day.");
+  expect(note.closest('[role="status"]')).not.toBeNull();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.getByLabelText("Time slot")).toHaveDisplayValue("All slots are filled");
   expect(addButton()).toBeDisabled();
   await driver.click(addButton());
@@ -124,6 +138,7 @@ test("a full day blocks adding without blocking in-place edit or another date", 
   await driver.click(screen.getByRole("button", { name: "Cancel edit" }));
   fireEvent.change(screen.getByLabelText("Date", { exact: true }), { target: { value: "2024-03-04" } });
   await screen.findByText("No readings for this date. Add one using the form.");
+  expect(screen.getByLabelText("View date")).toHaveValue("2024-03-04");
   expect(screen.getByLabelText("Time slot")).toHaveValue("1");
   expect(addButton()).toBeEnabled();
   expect(screen.queryByText("You can add only 4 readings per day.")).not.toBeInTheDocument();

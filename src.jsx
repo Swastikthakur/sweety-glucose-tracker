@@ -141,10 +141,13 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
   const loadError = fetchError?.date === date && fetchError.version === version && fetchError.error;
   const rows = reportData?.daily.readings ?? [];
   const occupied = new Set(form.date === date ? rows.map((row) => row.slot) : []);
+  const originalSlot = rows.find((row) => row.id === editing && row.date === form.date)?.slot;
   const nextSlot = slots.findIndex((_, index) => !occupied.has(index + 1)) + 1;
   const fullDay = !editing && occupied.size === slots.length;
   const waitingForSlots = !editing && form.date === date && !reportData && !loadError;
-  const selectedSlot = fullDay || waitingForSlots ? "" : form.slot || (nextSlot ? String(nextSlot) : "");
+  const suggestedSlot = nextSlot ? String(nextSlot) : "";
+  const formSlot = !editing && occupied.has(Number(form.slot)) ? "" : form.slot;
+  const selectedSlot = fullDay || waitingForSlots ? "" : formSlot || suggestedSlot;
 
   useEffect(() => {
     if (signedIn) heading.current?.focus({ preventScroll: true });
@@ -235,14 +238,17 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
     <div className="layout">
       <section className="card entry">
         <h2>{editing ? "Edit reading" : "Add reading"}</h2>
-        <p className="muted">One reading per time slot.</p>
+        <p className="muted">{editing ? "One reading per time slot." : "Changing the date also updates the reports."}</p>
         <form onSubmit={save} noValidate>
           <label>Date<input type="date" max={today} value={form.date} required
             onChange={(event) => change("date", event.target.value)}/></label>
           <label>Time slot<select value={selectedSlot} disabled={fullDay || waitingForSlots} onChange={(event) => change("slot", event.target.value)}>
             {waitingForSlots && <option value="">Checking available slots…</option>}
             {fullDay && <option value="">All slots are filled</option>}
-            {slots.map((slot, i) => <option key={slot} value={i + 1}>{slot}</option>)}
+            {slots.map((slot, i) => {
+              const logged = occupied.has(i + 1) && originalSlot !== i + 1;
+              return <option key={slot} value={i + 1} disabled={logged}>{slot}{logged ? " (logged)" : ""}</option>;
+            })}
           </select></label>
           <label>Glucose (mg/dL)<input type="number" id="reading-value" min="40" max="600" step="1"
             inputMode="numeric" required value={form.value} placeholder="e.g. 105"
@@ -256,7 +262,8 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
               onClick={() => { setEditing(null); setForm(blank(date)); setFormError(null); }}>Cancel edit</button>}
           </div>
         </form>
-        <Message error={fullDay ? { message: FULL_DAY } : formError}/>
+        {fullDay ? <p className="hint" role="status"><span>{FULL_DAY}</span> You can edit a logged reading below.</p>
+          : <Message error={formError}/>}
         <p className="success" role="status">{notice && <>
           <svg className="success-mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
