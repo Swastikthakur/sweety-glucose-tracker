@@ -9,7 +9,7 @@ docker compose up -d --build --wait
 docker compose exec -e DEMO_PASSWORD=local-sweety-demo-84 app node setup.js seed --doctor-demo
 ```
 
-Open http://127.0.0.1:3001. Sign in as `demo@example.test` for the patient view or `doctor@example.test` for read-only reports. Both use the demo password above. Run the seed once on a fresh database.
+Open http://127.0.0.1:3001. Sign in as `demo@example.test` for the patient view or `doctor@example.test` for read-only reports. Both use the demo password above. Run the seed once on a fresh database. Regular signup creates a patient account.
 
 ## Run locally
 
@@ -30,9 +30,19 @@ Open http://127.0.0.1:3001. To run the frontend separately, leave the API runnin
 - `npm test`: unit and React form tests.
 - Set `TEST_DATABASE_URL` to a separate PostgreSQL test database, then run `npm run test:integration`.
 
+## Demo
+
+https://github.com/user-attachments/assets/46e5e311-c82d-4516-bd2c-9c8421633ff2
+
 ## Screenshots
 
-[Patient journal](preview-journal.png) · [Doctor reports](preview-doctor.png)
+| Patient journal | Doctor reports |
+| --- | --- |
+| ![Patient journal with readings and reports](sweety-patient.png) | ![Read-only reports for the assigned demo patient](sweety-doctor.png) |
+
+| Monthly chart and Day Replay | Duplicate reading validation |
+| --- | --- |
+| ![Monthly glucose chart and Day Replay](sweety-trend.png) | ![Validation message for a duplicate reading](sweety-validation.png) |
 
 ## Notes
 
