@@ -185,7 +185,18 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
       res.status(method === "insert" ? 201 : 200).json({ reading });
     } catch (error) {
       if (error.code === "23505" && error.constraint === "reading_one_per_slot") {
-        throw new AppError(409, "SLOT_TAKEN", `You already have a ${SLOTS[slot - 1]} reading for this date. A day allows up to four readings.`, "slot");
+        if (method === "insert") {
+          const { rows: [{ count }] } = await db.query(
+            "SELECT count(*)::int AS count FROM reading WHERE user_id=$1 AND reading_date=$2",
+            [req.user.id, date],
+          );
+          if (count >= SLOTS.length) {
+            throw new AppError(409, "DAY_FULL", "You can add only 4 readings per day.", "date");
+          }
+        }
+        const name = SLOTS[slot - 1];
+        const article = /^[aeiou]/i.test(name) ? "an" : "a";
+        throw new AppError(409, "SLOT_TAKEN", `You already have ${article} ${name} reading for this date.`, "slot");
       }
       throw error;
     }

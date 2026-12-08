@@ -13,7 +13,15 @@ Open http://127.0.0.1:3001. Sign in as `demo@example.test` for the patient view 
 
 ## Run locally
 
-Install Node.js 24 and PostgreSQL. Create an empty database. Copy [`.env.example`](.env.example) to `.env`, set `DATABASE_URL`, and set `JWT_SECRET` to the output of `openssl rand -hex 32`.
+Install Node.js 24 and PostgreSQL. From a local PostgreSQL admin account, create a role and database:
+
+```sh
+createuser --pwprompt sweety
+createdb --owner=sweety sweety
+cp .env.example .env
+```
+
+Set `DATABASE_URL` in `.env` to `postgres://sweety:<password>@127.0.0.1:5432/sweety`. URL-encode special characters in the password. Set `JWT_SECRET` to the output of `openssl rand -hex 32`.
 
 ```sh
 npm ci
@@ -28,7 +36,7 @@ Open http://127.0.0.1:3001. To run the frontend separately, leave the API runnin
 ## Tests
 
 - `npm test`: unit and React form tests.
-- Set `TEST_DATABASE_URL` to a separate PostgreSQL test database, then run `npm run test:integration`.
+- Run `createdb --owner=sweety sweety_test`. Set `TEST_DATABASE_URL` to that separate database, then run `npm run test:integration`.
 
 ## Demo
 
@@ -50,6 +58,7 @@ The screenshots show the app running in Chromium with fictional demo data.
 
 ## Notes
 
-- Report dates use `APP_TIME_ZONE`. Monthly reports cover the previous calendar month.
-- The doctor view rechecks access on focus and every 15 seconds while open.
-- Demo data is fictional. Before using real data, I would add patient consent and audit logs for doctor access.
+- Report dates use `APP_TIME_ZONE`. The monthly report covers the previous calendar month.
+- The database allows one reading per user, date, and slot. Four fixed slots limit each day to four readings.
+- Signup creates patient accounts only. `--doctor-demo` seeds a read-only doctor, one assigned patient, and extra fictional readings across both months.
+- Before using real patient data, I would add a workflow for patient consent and an audit log of doctor access.

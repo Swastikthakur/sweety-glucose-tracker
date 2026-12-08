@@ -7,10 +7,8 @@ import { api, DashboardHeading, formatDate, Loading, Message, ReportCards, Spinn
 const GlucoseTrend = lazy(() => import("./GlucoseTrend.jsx"));
 
 const slots = ["Morning (fasting)", "After breakfast", "After lunch", "After dinner"];
-const blank = (date, unavailable = []) => ({
-  date, slot: String(slots.findIndex((_, index) => !unavailable.includes(index + 1)) + 1 || 1),
-  value: "",
-});
+const FULL_DAY = "You can add only 4 readings per day.";
+const blank = (date) => ({ date, slot: "", value: "" });
 
 function NotFound() {
   return <main className="dashboard">
@@ -140,7 +138,13 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
   const [fetchError, setFetchError] = useState(null);
   const [removal, setRemoval] = useState(null);
   const reportData = data?.date === date && data.version === version ? data.reports : null;
+  const loadError = fetchError?.date === date && fetchError.version === version && fetchError.error;
   const rows = reportData?.daily.readings ?? [];
+  const occupied = new Set(form.date === date ? rows.map((row) => row.slot) : []);
+  const nextSlot = slots.findIndex((_, index) => !occupied.has(index + 1)) + 1;
+  const fullDay = !editing && occupied.size === slots.length;
+  const waitingForSlots = !editing && form.date === date && !reportData && !loadError;
+  const selectedSlot = fullDay || waitingForSlots ? "" : form.slot || (nextSlot ? String(nextSlot) : "");
 
   useEffect(() => {
     if (signedIn) heading.current?.focus({ preventScroll: true });
@@ -168,7 +172,16 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
   }
 
   function change(field, value) {
-    setForm((current) => ({ ...current, [field]: value }));
+    if (field === "date") {
+      if (!editing && value && value <= today) {
+        setDate(value);
+        setRemoval(null);
+      }
+      setForm((current) => ({ ...current, date: value, slot: editing ? current.slot : "" }));
+    } else {
+      setForm((current) => ({ ...current, [field]: value }));
+    }
+    setFormError(null);
     setNotice("");
   }
 
@@ -183,9 +196,7 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
     try {
       await api(path, { method: operation, data: payload });
       const destination = payload?.date ?? date;
-      const usedSlots = destination === date && operation !== "DELETE"
-        ? [...rows.map((row) => row.slot), payload.slot] : [];
-      setDate(destination); setForm(blank(destination, usedSlots)); setEditing(null);
+      setDate(destination); setForm(blank(destination)); setEditing(null);
       setRemoval(null); setVersion((number) => number + 1); setNotice(success);
     } catch (err) {
       if (err.status === 401) onUser(null);
@@ -197,9 +208,9 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
 
   function save(event) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || fullDay || waitingForSlots) return;
     mutate(editing ? "PUT" : "POST", editing ? "/readings/" + editing : "/readings",
-      { date: form.date, slot: Number(form.slot), value: form.value === "" ? null : Number(form.value) },
+      { date: form.date, slot: Number(selectedSlot), value: form.value === "" ? null : Number(form.value) },
       editing ? "Reading updated." : "Reading added.");
   }
 
@@ -210,7 +221,6 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
     finally { setPending(false); }
   }
 
-  const loadError = fetchError?.date === date && fetchError.version === version && fetchError.error;
   return <main className={signedIn ? "dashboard dashboard-enter" : "dashboard"}>
     <DashboardHeading heading={heading} label="PERSONAL LOG" title="Glucose journal"
       subtitle={`Signed in as ${user.name}`} busy={pending} onSignOut={logout}/>
@@ -226,22 +236,24 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
         <form onSubmit={save} noValidate>
           <label>Date<input type="date" max={today} value={form.date} required
             onChange={(event) => change("date", event.target.value)}/></label>
-          <label>Time slot<select value={form.slot} onChange={(event) => change("slot", event.target.value)}>
+          <label>Time slot<select value={selectedSlot} disabled={fullDay || waitingForSlots} onChange={(event) => change("slot", event.target.value)}>
+            {waitingForSlots && <option value="">Checking available slots…</option>}
+            {fullDay && <option value="">All slots are filled</option>}
             {slots.map((slot, i) => <option key={slot} value={i + 1}>{slot}</option>)}
           </select></label>
           <label>Glucose (mg/dL)<input type="number" id="reading-value" min="40" max="600" step="1"
             inputMode="numeric" required value={form.value} placeholder="e.g. 105"
-            aria-invalid={formError?.field === "value" || undefined}
+            disabled={fullDay} aria-invalid={formError?.field === "value" || undefined}
             onChange={(event) => change("value", event.target.value)}/></label>
           <div className="actions">
-            <button className="pending-button" disabled={pending} type="submit">
+            <button className="pending-button" disabled={pending || fullDay || waitingForSlots} type="submit">
               {pending && <Spinner/>}{pending ? "Working…" : editing ? "Save changes" : "Add reading"}
             </button>
             {editing && <button className="secondary" disabled={pending} type="button"
-              onClick={() => { setEditing(null); setForm(blank(date, rows.map((r) => r.slot))); setFormError(null); }}>Cancel edit</button>}
+              onClick={() => { setEditing(null); setForm(blank(date)); setFormError(null); }}>Cancel edit</button>}
           </div>
         </form>
-        <Message error={formError}/>
+        <Message error={fullDay ? { message: FULL_DAY } : formError}/>
         <p className="success" role="status">{notice && <>
           <svg className="success-mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>

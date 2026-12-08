@@ -124,10 +124,33 @@ test("updates a reading in place, rejects a move onto an occupied slot, and dele
   assert.deepEqual(updated.json.reading, { ...row, value: 112 });
   const conflict = await request(path, { method: "PUT", cookie: owner.cookie, data: reading(3, 130, row.date) });
   assert.equal(conflict.status, 409);
+  assert.equal(conflict.json.error.message, "You already have an After lunch reading for this date.");
   const deleted = await request(path, { method: "DELETE", cookie: owner.cookie });
   assert.equal(deleted.status, 204);
   const list = await request("/readings?date=" + row.date, { cookie: owner.cookie });
   assert.deepEqual(list.json.readings, [occupied.json.reading]);
+});
+
+test("reports a full day separately from a duplicate slot and still allows an in-place edit", async () => {
+  const date = "2023-11-07";
+  const rows = [];
+  for (const slot of [1, 2, 3, 4]) {
+    const created = await add(owner.cookie, reading(slot, 106, date));
+    assert.equal(created.status, 201);
+    rows.push(created.json.reading);
+    if (slot === 1) {
+      const duplicate = await add(owner.cookie, reading(slot, 107, date));
+      assert.equal(duplicate.status, 409);
+      assert.equal(duplicate.json.error.message, "You already have a Morning (fasting) reading for this date.");
+    }
+  }
+  const full = await add(owner.cookie, reading(3, 115, date));
+  assert.equal(full.status, 409);
+  assert.deepEqual(full.json.error, { code: "DAY_FULL", field: "date", message: "You can add only 4 readings per day." });
+  const updated = await request("/readings/" + rows[0].id, { method: "PUT", cookie: owner.cookie, data: reading(1, 118, date) });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.json.reading.value, 118);
+  assert.equal((await add(other.cookie, reading(3, 113, date))).status, 201);
 });
 
 test("requires a session and limits each account to its own readings and reports", async () => {

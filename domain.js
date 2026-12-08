@@ -55,7 +55,7 @@ export function readingInput(body, today) {
     throw invalid("value", "Please enter a glucose value.");
   }
   if (!Number.isInteger(raw) || raw < 40 || raw > 600) {
-    throw invalid("value", "Enter a whole number between 40 and 600 mg/dL.");
+    throw invalid("value", "Value must be between 40 and 600 mg/dl.");
   }
   if (!Number.isInteger(body.slot) || body.slot < 1 || body.slot > SLOTS.length) {
     throw invalid("slot", "Select one of the four time slots.");

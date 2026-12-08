@@ -14,8 +14,15 @@ test("accepts both glucose bounds and rejects missing or noninteger values", () 
   for (const value of [40, 600]) {
     assert.equal(readingInput({ date: today, slot: 1, value }, today).value, value);
   }
-  for (const value of [39, 601, 100.5, "100", "", null]) {
-    assert.throws(() => readingInput({ date: today, slot: 1, value }, today), { field: "value" });
+  for (const value of [39, 601, 100.5, "100"]) {
+    assert.throws(() => readingInput({ date: today, slot: 1, value }, today), {
+      field: "value", message: "Value must be between 40 and 600 mg/dl.",
+    });
+  }
+  for (const value of ["", null]) {
+    assert.throws(() => readingInput({ date: today, slot: 1, value }, today), {
+      field: "value", message: "Please enter a glucose value.",
+    });
   }
 });
 

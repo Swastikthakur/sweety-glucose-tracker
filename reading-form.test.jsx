@@ -17,10 +17,14 @@ vi.mock("./GlucoseTrend.jsx", () => ({ default: () => null }));
 
 function mount({ readings = [], write = () => json({ reading: stored }, 201) } = {}) {
   const network = vi.fn(async (url, options) => {
-    if (url.startsWith("/api/reports?")) return json({
-      reports: { daily: { ...dateRange, readings, count: readings.length, average: 105, lowest: 105, highest: 105 }, monthToDate: dateRange, previousMonth: dateRange },
-      trend: [],
-    });
+    if (url.startsWith("/api/reports?")) {
+      const selectedDate = new URL(url, "https://example.test").searchParams.get("date");
+      const dailyRows = readings.filter((row) => row.date === selectedDate);
+      return json({
+        reports: { daily: { ...dateRange, readings: dailyRows, count: dailyRows.length, average: 105, lowest: 105, highest: 105 }, monthToDate: dateRange, previousMonth: dateRange },
+        trend: [],
+      });
+    }
     if (url.startsWith("/api/readings") && options.method === "GET") {
       return json({ readings: [], page: 1, limit: 20, totalRecords: 0, totalPages: 0 });
     }
@@ -90,6 +94,26 @@ test("prefills the selected reading and updates it without changing the slot", a
   expect(url).toBe("/api/readings/" + stored.id);
   expect(options.method).toBe("PUT");
   expect(JSON.parse(options.body)).toEqual({ date: today, slot: 1, value: 108 });
+});
+
+test("a full day blocks adding without blocking in-place edit or another date", async () => {
+  const readings = [1, 2, 3, 4].map((slot) => ({ ...stored, id: "reading-" + slot, slot }));
+  const { driver, writes } = mount({ readings });
+  expect(await screen.findByText("You can add only 4 readings per day.")).toBeVisible();
+  expect(screen.getByLabelText("Time slot")).toHaveDisplayValue("All slots are filled");
+  expect(addButton()).toBeDisabled();
+  await driver.click(addButton());
+  expect(writes()).toHaveLength(0);
+
+  await driver.click(screen.getByRole("button", { name: "Edit Morning (fasting)" }));
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  expect(screen.getByLabelText("Time slot")).toHaveValue("1");
+  await driver.click(screen.getByRole("button", { name: "Cancel edit" }));
+  fireEvent.change(screen.getByLabelText("Date", { exact: true }), { target: { value: "2024-03-04" } });
+  await screen.findByText("No readings for this date. Add one using the form.");
+  expect(screen.getByLabelText("Time slot")).toHaveValue("1");
+  expect(addButton()).toBeEnabled();
+  expect(screen.queryByText("You can add only 4 readings per day.")).not.toBeInTheDocument();
 });
 
 test("refreshes the current day on focus without replacing a draft", async () => {
