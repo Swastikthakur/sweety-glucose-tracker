@@ -164,3 +164,14 @@ footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 1r
 @keyframes spin { to { transform: rotate(1turn); } }
 @keyframes arrive { from { opacity: .68; transform: translateY(5px); } }
 @keyframes confirm-save { from { opacity: .35; transform: scale(.85); } }
+
+.doctor-toolbar {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+}
+.doctor-toolbar select, .doctor-toolbar input { min-width: 0; width: 100%; }
+.doctor-reports {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .75rem;
+}
+.doctor-feedback { display: grid; justify-items: start; gap: .8rem; margin-top: 1rem; }

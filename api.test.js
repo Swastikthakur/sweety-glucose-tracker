@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import pg from "pg";
+import { setTimeout as delay } from "node:timers/promises";
+import { createReportCache, logMissingReadings, previousLocalDay, startReminderJobs } from "./runtime.js";
 import { createApp } from "./app.js";
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -23,6 +25,15 @@ let staticDir;
 let base;
 let owner;
 let other;
+const cachedReports = new Map();
+let cacheHits = 0;
+const reportCache = {
+  async get(key) {
+    if (cachedReports.has(key)) cacheHits++;
+    return cachedReports.get(key);
+  },
+  async set(key, value) { cachedReports.set(key, value); },
+};
 const account = (label) => ({ name: label, email: label.toLowerCase() + "@example.test", password });
 const reading = (slot, value = 100, date = "2024-03-05") => ({ date, slot, value });
 
@@ -55,7 +66,7 @@ before(async () => {
   await db.query(await readFile(new URL("./schema.sql", import.meta.url), "utf8"));
   staticDir = await mkdtemp(join(tmpdir(), "sweety-web-"));
   await writeFile(join(staticDir, "index.html"), "<!doctype html><title>Sweety</title>");
-  const app = await createApp({ db, jwtSecret: randomBytes(32).toString("hex"), now: () => time, staticDir });
+  const app = await createApp({ db, jwtSecret: randomBytes(32).toString("hex"), now: () => time, staticDir, reportCache });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = "http://127.0.0.1:" + server.address().port;
@@ -193,5 +204,97 @@ test("rotates login sessions, revokes logout and expires sessions after 12 hours
     assert.equal((await me(other.cookie)).status, 401);
   } finally {
     time = clock;
+  }
+});
+
+test("only a doctor can view assigned patient reports and revocation applies to cached reports", async () => {
+  const d = await request("/auth/signup", {
+    method: "POST", data: { ...account("Doctor"), role: "doctor" },
+  });
+  assert.equal(d.json.user.role, "patient");
+  const id = d.json.user.id;
+  const target = other.json.user.id;
+  const route = "/doctor/patients/" + target + "/reports";
+  const auth = { cookie: d.cookie };
+  assert.equal((await request(route, auth)).status, 403);
+  await db.query("UPDATE app_user SET role='doctor' WHERE id=$1", [id]);
+  assert.equal((await request("/auth/me", auth)).json.user.role, "doctor");
+  assert.deepEqual((await request("/doctor/patients", auth)).json.patients, []);
+  assert.equal((await request(route, auth)).status, 404);
+  assert.equal((await add(d.cookie, reading(1))).status, 403);
+  assert.equal((await request("/reports", auth)).status, 403);
+  assert.equal((await request("/readings", auth)).status, 403);
+
+  await db.query("INSERT INTO doctor_patient(doctor_id,patient_id) VALUES($1,$2)", [id, target]);
+  assert.deepEqual((await request("/doctor/patients", auth)).json.patients, [{ id: target, name: "Other" }]);
+  assert.equal((await request("/doctor/patients/" + owner.json.user.id + "/reports", auth)).status, 404);
+  assert.equal((await request(route, auth)).status, 200);
+  const hits = cacheHits;
+  assert.equal((await request(route, auth)).status, 200);
+  assert.equal(cacheHits, hits + 1);
+  await db.query("DELETE FROM doctor_patient WHERE doctor_id=$1 AND patient_id=$2", [id, target]);
+  assert.equal((await request(route, auth)).status, 404);
+  assert.equal(cacheHits, hits + 1);
+});
+
+test("insert, edit and delete each invalidate cached patient reports", async () => {
+  const auth = { cookie: other.cookie };
+  const route = "/reports?date=2024-02-17";
+  const read = async () => (await request(route, auth)).json.reports.daily;
+  assert.equal((await read()).count, 0);
+  const { status, json } = await add(other.cookie, reading(1, 145, "2024-02-17"));
+  assert.equal(status, 201);
+  assert.equal((await read()).average, 145);
+  const path = "/readings/" + json.reading.id;
+  assert.equal((await request(path, { ...auth, method: "PUT", data: reading(1, 146, "2024-02-17") })).status, 200);
+  assert.equal((await read()).average, 146);
+  assert.equal((await request(path, { ...auth, method: "DELETE" })).status, 204);
+  assert.equal((await read()).count, 0);
+});
+
+test("reminder logs skip doctors and complete days and do not duplicate on retry", async () => {
+  assert.equal(previousLocalDay("Asia/Kolkata", new Date("2024-02-29T18:35:00Z")), "2024-02-29");
+  const date = "2024-02-19";
+  for (let slot = 1; slot <= 4; slot++) assert.equal((await add(other.cookie, reading(slot, 110, date))).status, 201);
+  assert.equal((await add(owner.cookie, reading(1, 110, date))).status, 201);
+  const results = await Promise.all([logMissingReadings(db, date), logMissingReadings(db, date)]);
+  assert.equal(results.reduce((a, b) => a + b), 2);
+  const { rows } = await db.query(
+    `SELECT name, reading_count FROM reading_reminder r JOIN app_user u ON u.id=r.patient_id
+     WHERE reading_date=$1 ORDER BY name`, [date],
+  );
+  assert.deepEqual(rows, [{ name: "Owner", reading_count: 1 }, { name: "Reporter", reading_count: 0 }]);
+});
+
+test("Redis report cache and scheduled BullMQ worker", { skip: !process.env.TEST_REDIS_URL, timeout: 20000 }, async () => {
+  const url = process.env.TEST_REDIS_URL;
+  const redisCache = createReportCache(url);
+  const key = "sweety:test:" + randomBytes(8).toString("hex");
+  const sample = { reports: { daily: {}, monthToDate: {}, previousMonth: {} }, trend: [] };
+  try {
+    for (let i = 0; i < 40; i++) {
+      await redisCache.set(key, sample);
+      if (await redisCache.get(key)) break;
+      await delay(100);
+    }
+    assert.deepEqual(await redisCache.get(key), sample);
+  } finally {
+    redisCache.close();
+  }
+  const jobs = startReminderJobs({ url, db, timeZone: "Asia/Kolkata", pattern: "*/2 * * * * *" });
+  try {
+    await jobs.ready;
+    const date = previousLocalDay("Asia/Kolkata", new Date());
+    let rowCount = 0;
+    for (let i = 0; i < 40; i++) {
+      ({ rowCount } = await db.query("SELECT 1 FROM reading_reminder WHERE reading_date=$1", [date]));
+      if (rowCount) break;
+      await delay(150);
+    }
+    assert.equal(rowCount, 3);
+    await delay(2300);
+    assert.equal((await db.query("SELECT 1 FROM reading_reminder WHERE reading_date=$1", [date])).rowCount, 3);
+  } finally {
+    await jobs.close();
   }
 });

@@ -12,13 +12,22 @@ docker compose up --build
 
 Open http://127.0.0.1:3001 when the app is ready. PostgreSQL stays inside the Compose network and its data survives `docker compose down`. If port 3001 is in use, run `SWEETY_PORT=3002 docker compose up --build` and open http://127.0.0.1:3002.
 
-Create an account in the app, or load fictional demo readings:
+## Try the app
+
+Choose **Create an account** to start your own private journal. Or seed two fictional accounts in a fresh local database:
 
 ```bash
-docker compose exec -e DEMO_PASSWORD=local-sweety-demo-84 app node setup.js seed
+docker compose exec -e DEMO_PASSWORD=local-sweety-demo-84 app node setup.js seed --doctor-demo
 ```
 
-The demo email is `demo@example.test`. The Compose database password is for local review only. By default, the app generates a fresh signing secret each time it starts, so you sign in again after a restart. To keep sessions across restarts, supply your own random `JWT_SECRET` through the environment.
+| Sign-in email | What to try |
+| --- | --- |
+| `demo@example.test` | Add and edit readings. Open the monthly chart and Day Replay. |
+| `doctor@example.test` | Select Demo User and open their read-only reports. |
+
+Use the password from the seed command for either demo account. Public signup only creates patient accounts.
+
+The database password is for local Compose use. The app generates a fresh signing secret at each startup. Set your own random `JWT_SECRET` to keep sessions across restarts.
 
 ## Run locally
 
@@ -27,7 +36,7 @@ Use Node.js 24 and a local PostgreSQL database. Copy `.env.example` to `.env` an
 ```bash
 npm ci
 npm run db:migrate
-DEMO_PASSWORD=local-sweety-demo-84 npm run db:seed
+DEMO_PASSWORD=local-sweety-demo-84 npm run db:seed -- --doctor-demo
 npm run build
 npm start
 ```
@@ -55,3 +64,23 @@ Run the API integration tests against a dedicated PostgreSQL test database. The 
 ```bash
 TEST_DATABASE_URL=postgres://user:password@localhost:5432/sweety_test npm run test:integration
 ```
+
+## Reports and reminders
+
+- Compose starts Redis. For local Node setup, leave `REDIS_URL` blank to use PostgreSQL only.
+- Redis stores reports for up to two minutes. Every reading change immediately makes the old cache key unusable. Reports still work if Redis is down.
+- At 12:05 a.m. in `APP_TIME_ZONE`, BullMQ checks the previous day. It writes one local log entry for each patient with fewer than four readings. No emails or texts are sent. Set `ENABLE_REMINDERS=false` to turn this off.
+- For the extra Redis/BullMQ test, set `TEST_REDIS_URL` to a **separate, disposable** Redis before running the integration suite. The test runs a fast schedule.
+
+## Notes
+
+- Reports use the app's configured time zone and show values in mg/dL.
+- The seed is only for local review. Do not enter real health data.
+- Next steps: add patient consent, track doctor access in an audit log, and add a way to manage assignments.
+- Reminder jobs do not backfill missed nights when the app is offline.
+
+## Screenshots
+
+| Patient journal | Doctor reports |
+| --- | --- |
+| ![Patient journal with sample glucose readings](preview-journal.png) | ![Doctor view with read-only reports for an assigned patient](preview-doctor.png) |

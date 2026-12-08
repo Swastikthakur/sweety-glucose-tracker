@@ -43,7 +43,7 @@ function retryLimiter(maxAttempts, now) {
   };
 }
 
-export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secureCookie = false, now = () => new Date(), staticDir }) {
+export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secureCookie = false, now = () => new Date(), staticDir, reportCache }) {
   const secret = Buffer.from(jwtSecret ?? "", "utf8");
   if (secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 UTF-8 bytes.");
   const app = express();
@@ -129,7 +129,7 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     const {
       rows: [user],
     } = await db.query(
-      "SELECT u.id, u.name, u.email FROM app_session s JOIN app_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.id=$3",
+      "SELECT u.id, u.name, u.email, u.role FROM app_session s JOIN app_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.id=$3",
       [sha256(session.jti), now(), session.sub],
     );
     if (!user) throw loginRequired();
@@ -149,17 +149,17 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     );
     if (!result.rowCount) throw new AppError(409, "EMAIL_IN_USE", "There is already an account for this email.", "email");
     await startSession(req, res, id);
-    res.status(201).json({ user: { id, name, email } });
+    res.status(201).json({ user: { id, name, email, role: "patient" } });
   });
   app.post("/api/auth/login", limitAuth, async (req, res) => {
     const { email, password } = credentials(req.body);
     const { rows: [match] } = await db.query(
-      "SELECT id,name,email,password_hash FROM app_user WHERE email=$1", [email],
+      "SELECT id,name,email,password_hash,role FROM app_user WHERE email=$1", [email],
     );
     const good = await bcrypt.compare(password, match?.password_hash ?? dummyHash);
     if (!match || !good) throw badLogin();
     await startSession(req, res, match.id);
-    res.json({ user: { id: match.id, name: match.name, email: match.email } });
+    res.json({ user: { id: match.id, name: match.name, email: match.email, role: match.role } });
   });
   app.post("/api/auth/logout", async (req, res) => {
     const session = await verifySession(req);
@@ -191,7 +191,7 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     }
   }
 
-  app.get("/api/readings", requireUser, async (req, res) => {
+  app.get("/api/readings", requireUser, patientOnly, async (req, res) => {
     const { page, limit, date } = readingQuery(req.query, today());
     const { rows: [result] } = await db.query(
       `WITH matching AS NOT MATERIALIZED (
@@ -214,26 +214,76 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
       totalPages: Math.ceil(result.total / limit),
     });
   });
-  app.post("/api/readings", requireUser, (req, res) => writeReading(req, res, "insert"));
-  app.put("/api/readings/:id", requireUser, (req, res) => writeReading(req, res, "update"));
-  app.delete("/api/readings/:id", requireUser, async (req, res) => {
+  app.post("/api/readings", requireUser, patientOnly, (req, res) => writeReading(req, res, "insert"));
+  app.put("/api/readings/:id", requireUser, patientOnly, (req, res) => writeReading(req, res, "update"));
+  app.delete("/api/readings/:id", requireUser, patientOnly, async (req, res) => {
     if (!isUuid(req.params.id)) throw notFound();
     const result = await db.query("DELETE FROM reading WHERE id=$1 AND user_id=$2", [req.params.id, req.user.id]);
     if (!result.rowCount) throw notFound();
     res.status(204).end();
   });
-  // One bounded query supplies all three reports; daily.readings is also the view/list endpoint.
-  app.get("/api/reports", requireUser, async (req, res) => {
-    const ranges = reportRanges(req.query.date ?? today(), today());
+  const forbid = () => new AppError(403, "ROLE_REQUIRED", "This action is not available for your account.");
+  function patientOnly(req, _res, next) {
+    if (req.user.role !== "patient") throw forbid();
+    next();
+  }
+  function doctorOnly(req, _res, next) {
+    if (req.user.role !== "doctor") throw forbid();
+    next();
+  }
+
+  app.get("/api/doctor/patients", requireUser, doctorOnly, async (req, res) => {
     const { rows } = await db.query(
-      `SELECT ${READING_COLUMNS} FROM reading
-       WHERE user_id=$1 AND reading_date BETWEEN $2::date AND $3::date ORDER BY reading_date,slot`,
-      [req.user.id, ranges.previousMonth.start, ranges.daily.end],
+      `SELECT p.id, p.name FROM doctor_patient a JOIN app_user p ON p.id=a.patient_id
+       WHERE a.doctor_id=$1 AND p.role='patient' ORDER BY p.name, p.id`,
+      [req.user.id],
     );
-    const trend = rows.filter(({ date }) => date >= ranges.monthToDate.start)
-      .map(({ date, slot, value }) => ({ date, slot, value }));
-    res.json({ reports: reportsFor(ranges, rows), trend });
+    res.json({ patients: rows });
   });
+
+  async function sendReports(req, res) {
+    const day = today();
+    const ranges = reportRanges(req.query.date ?? day, day);
+    const patientId = req.params.patientId ?? req.user.id;
+    const missing = () => new AppError(404, "PATIENT_NOT_FOUND", "Patient not found.");
+    if (!isUuid(patientId)) throw missing();
+    const access = `p.id=$1 AND p.role='patient' AND (
+      p.id=$2 OR EXISTS (
+        SELECT 1 FROM doctor_patient a JOIN app_user d ON d.id=a.doctor_id
+        WHERE a.patient_id=p.id AND a.doctor_id=$2 AND d.role='doctor'
+      )
+    )`;
+    const ids = [patientId, req.user.id];
+    const key = (revision) => `sweety:report:v1:${patientId}:${ranges.daily.end}:${revision}`;
+    if (reportCache) {
+      const { rows: [target] } = await db.query(
+        `SELECT p.report_revision FROM app_user p WHERE ${access}`, ids,
+      );
+      if (!target) throw missing();
+      const cached = await reportCache.get(key(target.report_revision));
+      if (cached) return res.json(cached);
+    }
+
+    // Read the revision and readings in the same snapshot. A concurrent write cannot poison a newer key.
+    const { rows: [target] } = await db.query(
+      `SELECT p.report_revision, COALESCE((
+          SELECT json_agg(r ORDER BY r.date, r.slot) FROM (
+            SELECT ${READING_COLUMNS} FROM reading
+            WHERE user_id=p.id AND reading_date BETWEEN $3::date AND $4::date
+          ) r
+        ), '[]'::json) AS readings
+       FROM app_user p WHERE ${access}`,
+      [...ids, ranges.previousMonth.start, ranges.daily.end],
+    );
+    if (!target) throw missing();
+    const trend = target.readings.filter(({ date }) => date >= ranges.monthToDate.start)
+      .map(({ date, slot, value }) => ({ date, slot, value }));
+    const result = { reports: reportsFor(ranges, target.readings), trend };
+    if (reportCache) await reportCache.set(key(target.report_revision), result);
+    return res.json(result);
+  }
+  app.get("/api/reports", requireUser, patientOnly, sendReports);
+  app.get("/api/doctor/patients/:patientId/reports", requireUser, doctorOnly, sendReports);
   app.use("/api", (_req, _res, next) => next(new AppError(404, "NOT_FOUND", "Endpoint not found.")));
   if (staticDir) {
     const webRoot = resolve(staticDir);

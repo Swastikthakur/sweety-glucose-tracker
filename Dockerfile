@@ -14,7 +14,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
-COPY --chown=node:node app.js domain.js main.js setup.js schema.sql docker-start.sh ./
+COPY --chown=node:node app.js domain.js runtime.js main.js setup.js schema.sql docker-start.sh ./
 COPY --from=build --chown=node:node /app/dist ./dist
 
 USER node

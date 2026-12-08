@@ -12,3 +12,4 @@
 !setup.js
 !schema.sql
 !docker-start.sh
+!runtime.js

@@ -339,6 +339,72 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
   </main>;
 }
 
+function DoctorDesk({ user, today, onUser, signedIn }) {
+  const [patients, setPatients] = useState(null);
+  const [patientId, setPatientId] = useState("");
+  const [date, setDate] = useState(today);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const heading = useRef(null);
+
+  useEffect(() => { if (signedIn) heading.current?.focus(); }, [signedIn]);
+  useEffect(() => {
+    const controller = new AbortController();
+    api("/doctor/patients", { signal: controller.signal })
+      .then(({ patients: assigned }) => {
+        setPatients(assigned);
+        setPatientId((current) => assigned.some(({ id }) => id === current) ? current : assigned[0]?.id ?? "");
+      })
+      .catch((err) => { if (!controller.signal.aborted) setError(err); });
+    return () => controller.abort();
+  }, [attempt]);
+
+  const selection = patientId + ":" + date;
+  useEffect(() => {
+    if (!patientId) return;
+    const controller = new AbortController();
+    api("/doctor/patients/" + encodeURIComponent(patientId) + "/reports?date=" + encodeURIComponent(date),
+      { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setResult({ selection, ...data }); })
+      .catch((err) => { if (!controller.signal.aborted) setError(err); });
+    return () => controller.abort();
+  }, [patientId, date, selection, attempt]);
+
+  async function signOut() {
+    setSigningOut(true);
+    try { await api("/auth/logout", { method: "POST" }); onUser(null); }
+    catch (err) { setError(err); setSigningOut(false); }
+  }
+
+  const visible = !error && result?.selection === selection ? result : null;
+  return <main className={signedIn ? "dashboard dashboard-enter" : "dashboard"}>
+    <section className="intro">
+      <div><div className="eyebrow">DOCTOR VIEW</div><h1 tabIndex={-1} ref={heading}>Patient reports</h1>
+        <p className="muted">Signed in as {user.name}. Reports are read-only.</p></div>
+      <button type="button" className="secondary" disabled={signingOut} onClick={signOut}>Sign out</button>
+    </section>
+    {error ? <section className="card doctor-feedback">
+      <Message error={error}/>
+      <button type="button" className="secondary" onClick={() => { setError(null); setResult(null); setAttempt(attempt + 1); }}>Refresh reports</button>
+    </section> : !patients ? <Loading>Loading assigned patients…</Loading> :
+      !patients.length ? <section className="card doctor-feedback"><p>No patients are assigned to this account.</p></section> :
+      <>
+        <section className="toolbar doctor-toolbar" aria-label="Report filters">
+          <label>Patient<select value={patientId} onChange={(event) => setPatientId(event.target.value)}>
+            {patients.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select></label>
+          <label>View date<input type="date" value={date} max={today}
+            onChange={(event) => { if (event.target.value) setDate(event.target.value); }}/></label>
+        </section>
+        {visible ? <div className="doctor-reports" aria-label="Selected patient reports">
+          {reports.map(([key, title]) => <ReportCard key={key} title={title} report={visible.reports[key]}/>)}
+        </div> : <Loading>Loading patient reports…</Loading>}
+      </>}
+  </main>;
+}
+
 function Journal() {
   const [signedIn, setSignedIn] = useState(false);
   const [user, setUser] = useState(undefined);
@@ -370,8 +436,9 @@ function Journal() {
     <section className="card startup"><Loading>Opening Sweety…</Loading></section>
   </main>;
 
-  return user ? <Dashboard user={user} today={today} onUser={setUser} signedIn={signedIn}/>
-    : <Auth onUser={onSignIn}/>;
+  if (!user) return <Auth onUser={onSignIn}/>;
+  const Screen = user.role === "doctor" ? DoctorDesk : Dashboard;
+  return <Screen user={user} today={today} onUser={setUser} signedIn={signedIn}/>;
 }
 
 function App() {
