@@ -36,6 +36,7 @@ try {
   if (redisUrl) cache = createReportCache(redisUrl);
   const app = await createApp({ db, jwtSecret, timeZone, reportCache: cache,
     secureCookie: process.env.COOKIE_SECURE === "true",
+    trustedProxies: process.env.TRUSTED_PROXIES,
     staticDir: fileURLToPath(new URL("./dist", import.meta.url)),
   });
   const host = process.env.HOST ?? "127.0.0.1";

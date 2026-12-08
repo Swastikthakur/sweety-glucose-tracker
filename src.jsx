@@ -217,7 +217,10 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
   async function logout() {
     setPending(true); setFormError(null);
     try { await api("/auth/logout", { method: "POST" }); onUser(null); }
-    catch (err) { setFormError(err); }
+    catch (err) {
+      if (err.status === 401) onUser(null);
+      else setFormError(err);
+    }
     finally { setPending(false); }
   }
 

@@ -37,15 +37,16 @@ const reportCache = {
 const account = (label) => ({ name: label, email: label.toLowerCase() + "@example.test", password });
 const reading = (slot, value = 100, date = "2024-03-05") => ({ date, slot, value });
 
-async function request(path, { method = "GET", data, cookie } = {}) {
+async function request(path, { method = "GET", data, cookie, origin = base, forwarded } = {}) {
   const headers = cookie ? { Cookie: cookie } : {};
+  if (forwarded) headers["X-Forwarded-For"] = forwarded;
   if (method !== "GET") Object.assign(headers, { "Content-Type": "application/json", "X-Sweety-Request": "1" });
-  const res = await fetch(base + "/api" + path, {
+  const res = await fetch(origin + "/api" + path, {
     method, headers, ...(method === "GET" ? {} : { body: JSON.stringify(data ?? {}) }),
   });
   const setCookie = res.headers.get("set-cookie");
   return {
-    status: res.status, setCookie, cookie: setCookie?.split(";")[0],
+    status: res.status, setCookie, cookie: setCookie?.split(";")[0], headers: res.headers,
     json: res.status === 204 ? null : await res.json(),
   };
 }
@@ -88,6 +89,80 @@ after(async () => {
       if (staticDir) await rm(staticDir, { recursive: true, force: true });
     }
   }
+});
+
+async function startIsolatedApp(t, options = {}) {
+  const app = await createApp({ db, jwtSecret: randomBytes(32).toString("hex"), now: () => clock, ...options });
+  const listener = app.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  t.after(() => new Promise((resolve, reject) => listener.close((err) => err ? reject(err) : resolve())));
+  return "http://127.0.0.1:" + listener.address().port;
+}
+
+const loginAt = (origin, { label = "Owner", attempt = password, forwarded } = {}) => request("/auth/login", {
+  method: "POST", data: { email: account(label).email, password: attempt }, origin, forwarded,
+});
+
+test("login limits count failures instead of successes, ignore spoofed IPs and expire", async (t) => {
+  let current = clock;
+  const origin = await startIsolatedApp(t, { now: () => current });
+  for (let i = 0; i < 9; i++) assert.equal((await loginAt(origin)).status, 200);
+  const attempts = await Promise.all(Array.from({ length: 9 }, (_, index) => loginAt(origin, {
+    attempt: "incorrect", forwarded: "203.0.113." + (index + 1),
+  })));
+  assert.equal(attempts.filter(({ status }) => status === 401).length, 8);
+  const blocked = attempts.find(({ status }) => status === 429);
+  assert.equal(blocked.headers.get("Retry-After"), "900");
+  assert.equal((await loginAt(origin, { label: "Other" })).status, 200);
+  current = new Date(clock.getTime() + 15 * 60_000);
+  assert.equal((await loginAt(origin)).status, 200);
+});
+
+test("explicit proxy configuration separates clients without trusting spoofed leftmost addresses", async (t) => {
+  const origin = await startIsolatedApp(t, { trustedProxies: "127.0.0.1/32" });
+  for (let i = 0; i < 8; i++) {
+    assert.equal((await loginAt(origin, {
+      attempt: "incorrect", forwarded: "198.51.100." + (i + 1) + ", 203.0.113.11",
+    })).status, 401);
+  }
+  assert.equal((await loginAt(origin, { forwarded: "198.51.100.99, 203.0.113.11" })).status, 429);
+  assert.equal((await loginAt(origin, { forwarded: "203.0.113.12" })).status, 200);
+  await assert.rejects(() => createApp({ db, jwtSecret: "x".repeat(32), trustedProxies: "0.0.0.0/0" }), /explicit IP addresses or CIDR/);
+});
+
+test("signup has a separate bounded quota and cannot lock an existing account out", async (t) => {
+  const origin = await startIsolatedApp(t);
+  for (let i = 0; i < 12; i++) {
+    const attempt = await request("/auth/signup", { origin, method: "POST", data: {} });
+    assert.equal(attempt.status, 400);
+  }
+  assert.equal((await request("/auth/signup", { origin, method: "POST", data: {} })).status, 429);
+  assert.equal((await loginAt(origin)).status, 200);
+});
+
+test("unexpected request failures produce a correlated redacted diagnostic", async (t) => {
+  const errors = [];
+  const origin = await startIsolatedApp(t, {
+    db: { async query() {
+      throw Object.assign(new Error("postgres://secret:password@example.test; private-email@example.test"), { code: "ECONNREFUSED" });
+    } },
+    logError: (details) => errors.push(details),
+  });
+  const result = await request("/auth/login?trace=secret-token", { origin, method: "POST", data: {
+    email: "private-email@example.test", password: "never-log-this-password",
+  } });
+  assert.equal(result.status, 500);
+  assert.deepEqual(result.json, { error: { code: "INTERNAL", message: "Something went wrong. Please try again." } });
+  assert.equal(errors.length, 1);
+  const [details] = errors;
+  assert.match(details.requestId, /^[0-9a-f-]{36}$/);
+  assert.equal(result.headers.get("X-Request-Id"), details.requestId);
+  assert.equal(details.method, "POST");
+  assert.equal(details.route, "/api/auth/login");
+  assert.equal(details.code, "ECONNREFUSED");
+  assert.equal(details.message, "Upstream service refused the connection.");
+  assert.ok(details.stack.some((frame) => /^app\.js:\d+:\d+$/.test(frame)));
+  assert.doesNotMatch(JSON.stringify(details), /secret|password|example\.test|trace=/);
 });
 
 test("returns a 404 document for an unknown page without catching missing APIs or assets", async () => {

@@ -8,21 +8,52 @@ const formatter = new Intl.DateTimeFormat("en-IN", {
 });
 export const formatDate = (value) => formatter.format(new Date(value + "T00:00:00Z"));
 
+function requestError(message, status, field) {
+  return Object.assign(new Error(message), { status, field });
+}
+
 export async function api(path, options = {}) {
   const { method = "GET", data, signal } = options;
-  const response = await fetch("/api" + path, {
-    method, signal, credentials: "same-origin",
-    ...(method !== "GET" ? {
-      headers: { "Content-Type": "application/json", "X-Sweety-Request": "1" },
-      body: JSON.stringify(data ?? {}),
-    } : {}),
-  });
-  if (response.status === 204) return null;
-  const json = await response.json();
+  let response;
+  try {
+    response = await fetch("/api" + path, {
+      method, signal, credentials: "same-origin",
+      ...(method !== "GET" ? {
+        headers: { "Content-Type": "application/json", "X-Sweety-Request": "1" },
+        body: JSON.stringify(data ?? {}),
+      } : {}),
+    });
+  } catch {
+    signal?.throwIfAborted();
+    throw requestError("Could not reach Sweety. Check your connection and try again.");
+  }
+  if (response.status === 204 && (method === "DELETE" || path === "/auth/logout")) return null;
+  let json;
+  try {
+    if (/^application\/(?:[\w.-]+\+)?json(?:\s*(?:;|$))/i.test(response.headers.get("Content-Type") ?? "")) {
+      json = await response.json();
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  signal?.throwIfAborted();
   if (!response.ok) {
-    const err = new Error(json.error?.message ?? "The request failed.");
-    Object.assign(err, { status: response.status, field: json.error?.field });
-    throw err;
+    const error = json?.error;
+    const fallback = response.status === 401
+      ? "Sign in to continue."
+      : response.status >= 500
+        ? "Sweety is temporarily unavailable. Please try again."
+        : "The request failed. Please try again.";
+    throw requestError(
+      response.status >= 500 || typeof error?.message !== "string" || !error.message.trim()
+        ? fallback
+        : error.message,
+      response.status,
+      error?.field,
+    );
+  }
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    throw requestError("Sweety returned an unexpected response. Please try again.", response.status);
   }
   return json;
 }

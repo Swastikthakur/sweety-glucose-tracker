@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { resolve } from "node:path";
 import bcrypt from "bcryptjs";
 import express from "express";
@@ -23,30 +24,100 @@ function sessionToken(req) {
   return token?.length <= 1024 && /^[\w.-]+$/.test(token) ? token : null;
 }
 
-function retryLimiter(maxAttempts, now) {
+const ATTEMPT_WINDOW_MS = 15 * 60_000;
+const LIMITER_MAX_KEYS = 4096;
+
+function authLimiter(now) {
   const buckets = new Map();
-  return (req, res, next) => {
+  let nextSweep = 0;
+
+  return (limits, res) => {
     const time = now().getTime();
-    for (const [key, value] of buckets) if (value.exp <= time) buckets.delete(key);
-    const key = req.ip;
-    if (!buckets.has(key) && buckets.size >= 1024) {
-      return next(new AppError(503, "TRY_LATER", "Please try again shortly."));
+    if (time >= nextSweep) {
+      for (const [key, bucket] of buckets) {
+        if (bucket.expires <= time) buckets.delete(key);
+      }
+      nextSweep = time + 60_000;
     }
-    const window = buckets.get(key) ?? { count: 0, exp: time + 15 * 60_000 };
-    buckets.set(key, window);
-    if (window.count >= maxAttempts) {
-      res.set("Retry-After", String(Math.ceil((window.exp - time) / 1000)));
-      return next(new AppError(429, "SLOW_DOWN", "Too many attempts. Try again in a few minutes."));
+    const active = limits.map(([key, max]) => {
+      const existing = buckets.get(key);
+      if (existing?.expires <= time) buckets.delete(key);
+      return { key, max, bucket: buckets.get(key) };
+    });
+    const blocked = active.filter(({ bucket, max }) => bucket?.count >= max);
+    if (blocked.length) {
+      const until = Math.max(...blocked.map(({ bucket }) => bucket.expires));
+      res.set("Retry-After", String(Math.ceil((until - time) / 1000)));
+      throw new AppError(429, "SLOW_DOWN", "Too many attempts. Try again in a few minutes.");
     }
-    window.count += 1;
-    return next();
+    if (buckets.size + active.filter(({ bucket }) => !bucket).length > LIMITER_MAX_KEYS) {
+      res.set("Retry-After", "60");
+      throw new AppError(503, "TRY_LATER", "Please try again shortly.");
+    }
+
+    // Reserve before bcrypt so parallel failures cannot overrun the limit.
+    const reserved = active.map(({ key, bucket = { count: 0, expires: time + ATTEMPT_WINDOW_MS } }) => {
+      bucket.count += 1;
+      buckets.set(key, bucket);
+      return { key, bucket };
+    });
+    return () => {
+      for (const { key, bucket } of reserved) {
+        bucket.count -= 1;
+        if (bucket.count === 0 && buckets.get(key) === bucket) buckets.delete(key);
+      }
+    };
   };
 }
 
-export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secureCookie = false, now = () => new Date(), staticDir, reportCache }) {
+function proxyAddresses(value = "") {
+  const proxies = value.split(",").map((item) => item.trim()).filter(Boolean);
+  for (const proxy of proxies) {
+    const [address, prefix, extra] = proxy.split("/");
+    const version = isIP(address);
+    if (!version || extra !== undefined || (prefix !== undefined &&
+        (!/^\d+$/.test(prefix) || +prefix < 1 || +prefix > (version === 4 ? 32 : 128)))) {
+      throw new Error("TRUSTED_PROXIES must contain explicit IP addresses or CIDR ranges.");
+    }
+  }
+  return proxies;
+}
+
+const diagnosticMessages = {
+  ECONNREFUSED: "Upstream service refused the connection.",
+  ECONNRESET: "Upstream service reset the connection.",
+  ETIMEDOUT: "Upstream service timed out.",
+  "57014": "PostgreSQL cancelled the query.",
+  "42P01": "A PostgreSQL table is missing. Check the migrations.",
+  "42703": "A PostgreSQL column is missing. Check the migrations.",
+  "28P01": "PostgreSQL authentication failed.",
+  "53300": "PostgreSQL ran out of connections.",
+  "23503": "A PostgreSQL foreign key constraint failed.",
+  "23505": "An unexpected PostgreSQL uniqueness constraint failed.",
+};
+
+function failureDetails(error, req, requestId) {
+  const rawCode = error?.code;
+  const code = typeof rawCode === "string" && Object.hasOwn(diagnosticMessages, rawCode) ? rawCode : "UNEXPECTED";
+  // Keep only application file locations; exception text can contain user data or credentials.
+  const stack = (typeof error?.stack === "string" ? error.stack.split("\n").slice(1) : [])
+    .map((line) => line.match(/\/(app\.js|domain\.js|runtime\.js|main\.js):(\d+):(\d+)\)?$/))
+    .filter(Boolean).slice(0, 8).map(([, file, line, column]) => `${file}:${line}:${column}`);
+  const method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(req.method)
+    ? req.method : "OTHER";
+  const path = req.route?.path;
+  return { requestId, method, route: typeof path === "string" ? path : "(unmatched)", code,
+    message: diagnosticMessages[code] ?? (error instanceof TypeError ? "Unexpected type error." : "Unexpected request failure."),
+    stack };
+}
+
+export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secureCookie = false,
+  now = () => new Date(), staticDir, reportCache, trustedProxies, logError = (details) => console.error(details) }) {
   const secret = Buffer.from(jwtSecret ?? "", "utf8");
   if (secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 UTF-8 bytes.");
   const app = express();
+  const proxies = proxyAddresses(trustedProxies);
+  if (proxies.length) app.set("trust proxy", proxies);
   // Fail startup for unsupported time zones, not during the first write.
   localToday(timeZone, now());
   const dummyHash = await bcrypt.hash(randomBytes(32).toString("hex"), HASH_ROUNDS);
@@ -137,9 +208,10 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     return next();
   }
 
-  const limitAuth = retryLimiter(12, now);
+  const reserveAuth = authLimiter(now);
   app.get("/api/today", (_req, res) => res.json({ date: today() }));
-  app.post("/api/auth/signup", limitAuth, async (req, res) => {
+  app.post("/api/auth/signup", async (req, res) => {
+    reserveAuth([[`signup:${req.ip}`, 12]], res);
     const { email, name, password } = credentials(req.body, true);
     const hash = await bcrypt.hash(password, HASH_ROUNDS);
     const id = randomUUID();
@@ -151,13 +223,23 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     await startSession(req, res, id);
     res.status(201).json({ user: { id, name, email, role: "patient" } });
   });
-  app.post("/api/auth/login", limitAuth, async (req, res) => {
+  app.post("/api/auth/login", async (req, res) => {
     const { email, password } = credentials(req.body);
-    const { rows: [match] } = await db.query(
-      "SELECT id,name,email,password_hash,role FROM app_user WHERE email=$1", [email],
-    );
-    const good = await bcrypt.compare(password, match?.password_hash ?? dummyHash);
+    const ip = req.ip;
+    const release = reserveAuth([[`login:${ip}`, 60], [`login:${ip}:${sha256(email)}`, 8]], res);
+    let match;
+    let good;
+    try {
+      ({ rows: [match] } = await db.query(
+        "SELECT id,name,email,password_hash,role FROM app_user WHERE email=$1", [email],
+      ));
+      good = await bcrypt.compare(password, match?.password_hash ?? dummyHash);
+    } catch (error) {
+      release();
+      throw error;
+    }
     if (!match || !good) throw badLogin();
+    release();
     await startSession(req, res, match.id);
     res.json({ user: { id: match.id, name: match.name, email: match.email, role: match.role } });
   });
@@ -308,13 +390,18 @@ export async function createApp({ db, jwtSecret, timeZone = "Asia/Kolkata", secu
     });
   }
 
-  app.use((error, _req, res, next) => {
-    if (res.headersSent) return next(error);
+  app.use((error, req, res, _next) => {
+    if (res.headersSent) {
+      logError(failureDetails(error, req, randomUUID()));
+      return res.destroy();
+    }
     const handled = error instanceof AppError ? error : error.type === "entity.too.large"
       ? new AppError(413, "PAYLOAD_LIMIT", "Request is too large.") : error.type === "entity.parse.failed"
         ? new AppError(400, "INVALID_JSON", "Request body is not valid JSON.") : null;
     if (!handled) {
-      console.error("Unexpected request failure", String(error.code ?? error.name ?? "unknown"));
+      const requestId = randomUUID();
+      logError(failureDetails(error, req, requestId));
+      res.set("X-Request-Id", requestId);
       return res.status(500).json({ error: { code: "INTERNAL", message: "Something went wrong. Please try again." } });
     }
     return res.status(handled.status).json({

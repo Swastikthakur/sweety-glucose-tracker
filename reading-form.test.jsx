@@ -96,6 +96,19 @@ test("prefills the selected reading and updates it without changing the slot", a
   expect(JSON.parse(options.body)).toEqual({ date: today, slot: 1, value: 108 });
 });
 
+test("suggests the freed slot after a reading is moved", async () => {
+  const readings = [{ ...stored }];
+  const { driver } = mount({ readings, write: (_url, options) => {
+    Object.assign(readings[0], JSON.parse(options.body));
+    return json({ reading: readings[0] });
+  } });
+  await driver.click(await screen.findByRole("button", { name: "Edit Morning (fasting)" }));
+  await driver.selectOptions(screen.getByLabelText("Time slot"), "2");
+  await driver.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByRole("button", { name: "Edit After breakfast" });
+  expect(screen.getByLabelText("Time slot")).toHaveValue("1");
+});
+
 test("a full day blocks adding without blocking in-place edit or another date", async () => {
   const readings = [1, 2, 3, 4].map((slot) => ({ ...stored, id: "reading-" + slot, slot }));
   const { driver, writes } = mount({ readings });

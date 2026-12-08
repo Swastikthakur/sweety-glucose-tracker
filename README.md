@@ -11,6 +11,8 @@ docker compose exec -e DEMO_PASSWORD=local-sweety-demo-84 app node setup.js seed
 
 Open http://127.0.0.1:3001. Sign in as `demo@example.test` for the patient view or `doctor@example.test` for read-only reports. Both use the demo password above. Run the seed once on a fresh database. Regular signup creates a patient account.
 
+Docker keeps its generated signing key in a private volume, so sessions survive restarts. Removing that volume or changing `JWT_SECRET` invalidates existing sessions.
+
 ## Run locally
 
 Install Node.js 24 and PostgreSQL. From a local PostgreSQL admin account, create a role and database:
@@ -37,6 +39,7 @@ Open http://127.0.0.1:3001. To run the frontend separately, leave the API runnin
 
 - `npm test`: unit and React form tests.
 - Run `createdb --owner=sweety sweety_test`. Set `TEST_DATABASE_URL` to that separate database, then run `npm run test:integration`.
+- Set `TEST_REDIS_URL` to a disposable Redis instance to include the cache and reminder worker test.
 
 ## Demo
 
@@ -61,4 +64,6 @@ The screenshots show the app running in Chromium with fictional demo data.
 - Report dates use `APP_TIME_ZONE`. The monthly report covers the previous calendar month.
 - The database allows one reading per user, date, and slot. Four fixed slots limit each day to four readings.
 - Signup creates patient accounts only. `--doctor-demo` seeds a read-only doctor, one assigned patient, and extra fictional readings across both months.
+- Changing a reading advances that patient's report version. New requests use the new cache key; old Redis entries are no longer read and expire after 120 seconds.
+- The login limiter is per process. Behind a reverse proxy, set `TRUSTED_PROXIES` to the proxy IPs or CIDRs and configure the public proxy to replace untrusted `X-Forwarded-For` headers. Leave it blank without a proxy. For multiple instances, use a shared limiter before production.
 - Before using real patient data, I would add a workflow for patient consent and an audit log of doctor access.

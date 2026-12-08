@@ -31,12 +31,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - sweety-signing:/var/lib/sweety
     environment:
       DATABASE_URL: postgres://sweety:sweety-compose-local-only@db:5432/sweety
       REDIS_URL: redis://redis:6379
       ENABLE_REMINDERS: "${ENABLE_REMINDERS:-true}"
       JWT_SECRET: ${JWT_SECRET:-}
       APP_TIME_ZONE: ${APP_TIME_ZONE:-Asia/Kolkata}
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       HOST: 0.0.0.0
       PORT: "3001"
     ports:
@@ -51,3 +57,4 @@ services:
 volumes:
   sweety-db:
   sweety-redis:
+  sweety-signing:
