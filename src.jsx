@@ -286,7 +286,7 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
   </main>;
 }
 
-function Journal() {
+export function Journal() {
   const [signedIn, setSignedIn] = useState(false);
   const [user, setUser] = useState(undefined);
   const [today, setToday] = useState(null);
@@ -302,6 +302,36 @@ function Journal() {
       .catch((err) => { if (err.name !== "AbortError") setInitialError(err); });
     return () => controller.abort();
   }, [attempt]);
+
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    let pending = false;
+
+    async function refreshDate() {
+      if (pending || document.visibilityState === "hidden") return;
+      pending = true;
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+        const calendar = await api("/today", { signal });
+        if (!signal.aborted) setToday(calendar.date);
+      } catch {
+        // Keep the last known date if the connection drops.
+      } finally {
+        pending = false;
+      }
+    }
+
+    const timer = setInterval(refreshDate, 60_000);
+    window.addEventListener("focus", refreshDate);
+    document.addEventListener("visibilitychange", refreshDate);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshDate);
+      document.removeEventListener("visibilitychange", refreshDate);
+    };
+  }, [user]);
 
   function onSignIn(account) {
     setSignedIn(true);

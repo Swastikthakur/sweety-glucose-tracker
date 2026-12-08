@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import { Dashboard } from "./src.jsx";
+import { Dashboard, Journal } from "./src.jsx";
 
 const today = "2024-03-05";
 const user = { name: "Demo User" };
@@ -37,6 +37,7 @@ function mount({ readings = [], write = () => json({ reading: stored }, 201) } =
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 test("sends the chosen slot and integer glucose value, then resets the form", async () => {
@@ -89,4 +90,31 @@ test("prefills the selected reading and updates it without changing the slot", a
   expect(url).toBe("/api/readings/" + stored.id);
   expect(options.method).toBe("PUT");
   expect(JSON.parse(options.body)).toEqual({ date: today, slot: 1, value: 108 });
+});
+
+test("refreshes the current day on focus without replacing a draft", async () => {
+  const nextDay = "2024-03-06";
+  let serverDate = today;
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (url === "/api/today") return json({ date: serverDate });
+    if (url === "/api/auth/me") return json({ user: { name: "Demo User", role: "patient" } });
+    if (url.startsWith("/api/reports?")) return json({
+      reports: { daily: { ...dateRange, readings: [] }, monthToDate: dateRange, previousMonth: dateRange },
+      trend: [],
+    });
+    if (url.startsWith("/api/readings?")) return json({ readings: [], totalPages: 0 });
+    throw new Error("Unexpected request: " + url);
+  }));
+  render(<Journal/>);
+  await screen.findByRole("heading", { name: "Glucose journal" });
+  const date = screen.getByLabelText("Date", { exact: true });
+  expect(date).toHaveAttribute("max", today);
+  fireEvent.change(valueInput(), { target: { value: "113" } });
+
+  serverDate = nextDay;
+  fireEvent.focus(window);
+  await vi.waitFor(() => expect(date).toHaveAttribute("max", nextDay));
+  expect(date).toHaveValue(today);
+  expect(valueInput()).toHaveValue(113);
 });
