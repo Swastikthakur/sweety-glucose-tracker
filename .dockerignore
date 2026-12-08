@@ -13,3 +13,5 @@
 !schema.sql
 !docker-start.sh
 !runtime.js
+!ui.jsx
+!DoctorDesk.jsx

@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
-COPY index.html src.jsx GlucoseTrend.jsx style.css vite.config.js ./
+COPY index.html src.jsx ui.jsx DoctorDesk.jsx GlucoseTrend.jsx style.css vite.config.js ./
 RUN npm run build
 
 FROM node:24-bookworm-slim

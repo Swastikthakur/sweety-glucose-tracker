@@ -1,53 +1,16 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import DoctorDesk from "./DoctorDesk.jsx";
+import { api, DashboardHeading, formatDate, Loading, Message, ReportCards, Spinner } from "./ui.jsx";
 
 const GlucoseTrend = lazy(() => import("./GlucoseTrend.jsx"));
 
 const slots = ["Morning (fasting)", "After breakfast", "After lunch", "After dinner"];
-const reports = [
-  ["daily", "Daily"], ["monthToDate", "Month to date"], ["previousMonth", "Previous month"],
-];
-const formatter = new Intl.DateTimeFormat("en-IN", {
-  dateStyle: "medium", timeZone: "UTC",
-});
-const formatDate = (value) => formatter.format(new Date(value + "T00:00:00Z"));
 const blank = (date, unavailable = []) => ({
   date, slot: String(slots.findIndex((_, index) => !unavailable.includes(index + 1)) + 1 || 1),
   value: "",
 });
-
-async function api(path, options = {}) {
-  const { method = "GET", data, signal } = options;
-  const response = await fetch("/api" + path, {
-    method, signal, credentials: "same-origin",
-    ...(method !== "GET" ? {
-      headers: { "Content-Type": "application/json", "X-Sweety-Request": "1" },
-      body: JSON.stringify(data ?? {}),
-    } : {}),
-  });
-  if (response.status === 204) return null;
-  const json = await response.json();
-  if (!response.ok) {
-    const err = new Error(json.error?.message ?? "The request failed.");
-    Object.assign(err, { status: response.status, field: json.error?.field });
-    throw err;
-  }
-  return json;
-}
-
-function Message({ error }) {
-  if (!error) return null;
-  return <p className="error" role="alert">{error.message}</p>;
-}
-
-function Spinner() {
-  return <span className="spinner" aria-hidden="true"/>;
-}
-
-function Loading({ children }) {
-  return <p className="loading" role="status"><Spinner/>{children}</p>;
-}
 
 function NotFound() {
   return <main className="dashboard">
@@ -111,19 +74,6 @@ function Auth({ onUser }) {
       </button>
     </section>
   </main>;
-}
-
-function ReportCard({ title, report }) {
-  return <article className="card report">
-    <h3>{title}</h3>
-    <p className="hint">{formatDate(report.start)}{report.end !== report.start ? " to " + formatDate(report.end) : ""}</p>
-    {report.count ? <dl className="numbers">
-      <div><dt>Average</dt><dd>{report.average.toFixed(1)}</dd></div>
-      <div><dt>Lowest</dt><dd>{report.lowest}</dd></div>
-      <div><dt>Highest</dt><dd>{report.highest}</dd></div>
-      <div><dt>Count</dt><dd>{report.count}</dd></div>
-    </dl> : <p className="empty">No readings for this period.</p>}
-  </article>;
 }
 
 function ReadingHistory({ version, onSelectDate, onUser, pending }) {
@@ -262,10 +212,8 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
 
   const loadError = fetchError?.date === date && fetchError.version === version && fetchError.error;
   return <main className={signedIn ? "dashboard dashboard-enter" : "dashboard"}>
-    <section className="intro">
-      <div><div className="eyebrow">PERSONAL LOG</div><h1 tabIndex={-1} ref={heading}>Glucose journal</h1><p className="muted">Signed in as {user.name}</p></div>
-      <button type="button" className="secondary" disabled={pending} onClick={logout}>Sign out</button>
-    </section>
+    <DashboardHeading heading={heading} label="PERSONAL LOG" title="Glucose journal"
+      subtitle={`Signed in as ${user.name}`} busy={pending} onSignOut={logout}/>
     <section className="toolbar" aria-label="Report date">
       <label>View date <input type="date" value={date} max={today}
         disabled={pending} onChange={(event) => selectDate(event.target.value)} /></label>
@@ -305,8 +253,7 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
         <div className="section-head"><h2>Reports</h2><span className="hint">{formatDate(date)}</span></div>
         {loadError ? <><Message error={loadError}/><button className="secondary" onClick={() => setVersion(version + 1)}>Try again</button></>
           : !reportData ? <Loading>Loading readings…</Loading> : <>
-            <div className="reports">{reports.map(([key, label]) =>
-              <ReportCard key={key} title={label} report={reportData[key]}/>)}</div>
+            <ReportCards className="reports" reports={reportData}/>
             <Suspense fallback={<Loading>Loading chart…</Loading>}>
               <GlucoseTrend range={reportData.monthToDate} readings={data.trend} slots={slots}/>
             </Suspense>
@@ -336,72 +283,6 @@ export function Dashboard({ user, today, onUser, signedIn = false }) {
         <ReadingHistory version={version} onSelectDate={selectDate} onUser={onUser} pending={pending}/>
       </section>
     </div>
-  </main>;
-}
-
-function DoctorDesk({ user, today, onUser, signedIn }) {
-  const [patients, setPatients] = useState(null);
-  const [patientId, setPatientId] = useState("");
-  const [date, setDate] = useState(today);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [signingOut, setSigningOut] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const heading = useRef(null);
-
-  useEffect(() => { if (signedIn) heading.current?.focus(); }, [signedIn]);
-  useEffect(() => {
-    const controller = new AbortController();
-    api("/doctor/patients", { signal: controller.signal })
-      .then(({ patients: assigned }) => {
-        setPatients(assigned);
-        setPatientId((current) => assigned.some(({ id }) => id === current) ? current : assigned[0]?.id ?? "");
-      })
-      .catch((err) => { if (!controller.signal.aborted) setError(err); });
-    return () => controller.abort();
-  }, [attempt]);
-
-  const selection = patientId + ":" + date;
-  useEffect(() => {
-    if (!patientId) return;
-    const controller = new AbortController();
-    api("/doctor/patients/" + encodeURIComponent(patientId) + "/reports?date=" + encodeURIComponent(date),
-      { signal: controller.signal })
-      .then((data) => { if (!controller.signal.aborted) setResult({ selection, ...data }); })
-      .catch((err) => { if (!controller.signal.aborted) setError(err); });
-    return () => controller.abort();
-  }, [patientId, date, selection, attempt]);
-
-  async function signOut() {
-    setSigningOut(true);
-    try { await api("/auth/logout", { method: "POST" }); onUser(null); }
-    catch (err) { setError(err); setSigningOut(false); }
-  }
-
-  const visible = !error && result?.selection === selection ? result : null;
-  return <main className={signedIn ? "dashboard dashboard-enter" : "dashboard"}>
-    <section className="intro">
-      <div><div className="eyebrow">DOCTOR VIEW</div><h1 tabIndex={-1} ref={heading}>Patient reports</h1>
-        <p className="muted">Signed in as {user.name}. Reports are read-only.</p></div>
-      <button type="button" className="secondary" disabled={signingOut} onClick={signOut}>Sign out</button>
-    </section>
-    {error ? <section className="card doctor-feedback">
-      <Message error={error}/>
-      <button type="button" className="secondary" onClick={() => { setError(null); setResult(null); setAttempt(attempt + 1); }}>Refresh reports</button>
-    </section> : !patients ? <Loading>Loading assigned patients…</Loading> :
-      !patients.length ? <section className="card doctor-feedback"><p>No patients are assigned to this account.</p></section> :
-      <>
-        <section className="toolbar doctor-toolbar" aria-label="Report filters">
-          <label>Patient<select value={patientId} onChange={(event) => setPatientId(event.target.value)}>
-            {patients.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select></label>
-          <label>View date<input type="date" value={date} max={today}
-            onChange={(event) => { if (event.target.value) setDate(event.target.value); }}/></label>
-        </section>
-        {visible ? <div className="doctor-reports" aria-label="Selected patient reports">
-          {reports.map(([key, title]) => <ReportCard key={key} title={title} report={visible.reports[key]}/>)}
-        </div> : <Loading>Loading patient reports…</Loading>}
-      </>}
   </main>;
 }
 

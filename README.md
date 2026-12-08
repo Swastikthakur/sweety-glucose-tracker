@@ -37,4 +37,5 @@ Open http://127.0.0.1:3001. To run the frontend separately, leave the API runnin
 ## Notes
 
 - Report dates use `APP_TIME_ZONE`. Monthly reports cover the previous calendar month.
+- The doctor view rechecks access on focus and every 15 seconds while open.
 - Demo data is fictional. Before using real data, I would add patient consent and audit logs for doctor access.

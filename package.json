@@ -13,7 +13,7 @@
     "client": "vite",
     "build": "vite build",
     "test": "node --test domain.test.js && npm run test:frontend",
-    "test:frontend": "vitest run reading-form.test.jsx",
+    "test:frontend": "vitest run reading-form.test.jsx doctor-desk.test.jsx",
     "test:integration": "node --test api.test.js"
   },
   "dependencies": {
