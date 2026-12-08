@@ -38,6 +38,8 @@ https://github.com/user-attachments/assets/46e5e311-c82d-4516-bd2c-9c8421633ff2
 
 ## Screenshots
 
+The screenshots show the app running in Chromium with fictional demo data.
+
 | Patient journal | Doctor reports |
 | --- | --- |
 | ![Patient journal with readings and reports](sweety-patient.png) | ![Read-only reports for the assigned demo patient](sweety-doctor.png) |
