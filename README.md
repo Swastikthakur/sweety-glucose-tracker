@@ -34,6 +34,8 @@ Open http://127.0.0.1:3001. To run the frontend separately, leave the API runnin
 
 https://github.com/user-attachments/assets/46e5e311-c82d-4516-bd2c-9c8421633ff2
 
+[Download the 2-minute walkthrough (MP4)](https://raw.githubusercontent.com/Swastikthakur/sweety-glucose-tracker/main/sweety-demo.mp4) if the player does not load.
+
 ## Screenshots
 
 | Patient journal | Doctor reports |
