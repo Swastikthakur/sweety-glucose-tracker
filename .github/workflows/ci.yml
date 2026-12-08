@@ -1,0 +1,89 @@
+name: Sweety checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_USER: sweety
+          POSTGRES_PASSWORD: sweety-tests-only
+          POSTGRES_DB: sweety_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U sweety -d sweety_test"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:integration
+        env:
+          TEST_DATABASE_URL: postgres://sweety:sweety-tests-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/sweety_test
+      - run: npm run build
+
+  compose:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and start the app
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 120
+      - name: Check demo login and reading persistence
+        shell: bash
+        env:
+          DEMO_PASSWORD: sweety-ci-fixture-82
+        run: |
+          base=http://127.0.0.1:3001
+          cookie="$(mktemp)"
+          trap 'rm -f "$cookie"' EXIT
+
+          curl -fsS --max-time 10 "$base/" > /dev/null
+          docker compose exec -T -e DEMO_PASSWORD app node setup.js seed
+
+          verify_demo() {
+            jq -n --arg password "$DEMO_PASSWORD" '{email:"demo@example.test",password:$password}' |
+              curl -fsS --max-time 10 -c "$cookie" \
+                -H 'Content-Type: application/json' -H 'X-Sweety-Request: 1' \
+                --data-binary @- "$base/api/auth/login" |
+              jq -e '.user.email == "demo@example.test"'
+            curl -fsS --max-time 10 -b "$cookie" "$base/api/readings?page=1&limit=20" |
+              jq -e '.totalRecords == 5 and (.readings | length == 5)'
+          }
+
+          verify_demo
+          docker compose down
+          docker compose up -d --wait --wait-timeout 120
+          verify_demo
+      - name: Show container logs if a check fails
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Clean up test containers
+        if: always()
+        run: docker compose down -v
